@@ -22,7 +22,7 @@ function getRetryDelayMs(error, attempt) {
   return Math.min(2000 * (2 ** attempt), 10000);
 }
 
-async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions }) {
+async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions, formatCorrection = "" }) {
   const previous = previousQuestions.length
     ? `\nDo not repeat or closely paraphrase these questions already generated:\n${previousQuestions.map((q, i) => `${i + 1}. ${q}`).join("\n")}\n`
     : "";
@@ -32,10 +32,13 @@ You are an expert educational quiz writer. Use ONLY the supplied reviewer text a
 
 Create EXACTLY ${batchCount} complete questions in this response. Requested type: ${type}.
 ${previous}
-For Multiple Choice, provide exactly 4 choices and set answer to the exact correct choice text.
-For Identification, provide no choices and a concise answer.
-For True/False, choices must be ["True","False"] and answer must be one of those exact strings.
-For Mixed, distribute question types as evenly as possible among the three types.
+FORMAT RULES (mandatory):
+- If Requested type is "Multiple Choice", EVERY question.type MUST be exactly "Multiple Choice". Each question MUST contain exactly 4 distinct, non-empty choices, and answer MUST exactly match one choice. Do not output Identification or True/False.
+- If Requested type is "Identification", EVERY question.type MUST be exactly "Identification". Omit the choices property entirely. Do not output Multiple Choice or True/False.
+- If Requested type is "True/False", EVERY question.type MUST be exactly "True/False". choices MUST be exactly ["True","False"], and answer MUST be exactly "True" or "False". Do not output Multiple Choice or Identification.
+- If Requested type is "Mixed", distribute the three types as evenly as possible and follow each type's corresponding format rules.
+- Before returning JSON, verify every question against the requested type and correct any mismatch.
+${formatCorrection || ""}
 
 Return ONLY valid JSON, no markdown, in this schema:
 {"title":"short quiz title","questions":[{"type":"Multiple Choice|Identification|True/False","question":"...","choices":["..."],"answer":"...","explanation":"..."}]}
@@ -62,7 +65,7 @@ ${reviewerText.slice(0, 45000)}
           { role: "system", content: "You create accurate educational quizzes and return valid JSON only." },
           { role: "user", content: prompt }
         ],
-        temperature: 0.35,
+        temperature: 0.15,
         max_completion_tokens: 3500,
         response_format: { type: "json_object" }
       })
@@ -162,14 +165,29 @@ ${reviewerText.slice(0, 45000)}
 }
 
 async function requestWithRetry(options) {
-  const maxRetries = 1;
-  for (let attempt = 0; ; attempt++) {
+  const maxTransientRetries = 1;
+  const maxFormatRetries = 1;
+  let transientRetries = 0;
+  let formatRetries = 0;
+  let formatCorrection = "";
+
+  while (true) {
     try {
-      return await requestQuestionBatch(options);
+      return await requestQuestionBatch({ ...options, formatCorrection });
     } catch (error) {
+      const formatError = /returned (?:Multiple Choice|Identification|True\/False) for question|invalid Multiple Choice question|choices for an Identification question|invalid True\/False question/i.test(error.message || "");
+
+      if (formatError && options.type !== "Mixed" && formatRetries < maxFormatRetries) {
+        formatRetries += 1;
+        formatCorrection = `\nIMPORTANT CORRECTION: Your previous response violated the requested format. The exact validation error was: ${error.message}. Regenerate the ENTIRE batch. Every question.type must be exactly "${options.type}" and every question must follow that format's rules. Do not mix formats. Return only the corrected JSON.\n`;
+        console.warn(`${options.provider} (${options.model}) returned an invalid question format; retrying once with explicit correction.`);
+        continue;
+      }
+
       const retryable = [408, 429, 500, 502, 503, 504].includes(error.status);
-      if (!retryable || attempt >= maxRetries) throw error;
-      const delayMs = getRetryDelayMs(error, attempt);
+      if (!retryable || transientRetries >= maxTransientRetries) throw error;
+      const delayMs = getRetryDelayMs(error, transientRetries);
+      transientRetries += 1;
       console.warn(`${options.provider} (${options.model}) returned ${error.status}; retrying in ${delayMs}ms.`);
       await sleep(delayMs);
     }
