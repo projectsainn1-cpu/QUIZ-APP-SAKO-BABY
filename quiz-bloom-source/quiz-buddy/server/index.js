@@ -13,9 +13,18 @@ app.get("/api/health", (_req, res) => {
   res.json({ ok: true, service: "quiz-bloom" });
 });
 
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+function getRetryDelayMs(error, attempt) {
+  if (Number.isFinite(error.retryAfterMs)) {
+    return Math.min(Math.max(error.retryAfterMs, 1000), 20000);
+  }
+  return Math.min(2000 * (2 ** attempt), 10000);
+}
+
 async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions }) {
   const previous = previousQuestions.length
-    ? `\nDo not repeat or closely paraphrase these questions already generated:\n${previousQuestions.map((q, i) => `${i + 1}. ${q}`).join("\n")}\n`
+    ? `\\nDo not repeat or closely paraphrase these questions already generated:\\n${previousQuestions.map((q, i) => `${i + 1}. ${q}`).join("\\n")}\\n`
     : "";
 
   const prompt = `
@@ -54,7 +63,7 @@ ${reviewerText.slice(0, 45000)}
           { role: "user", content: prompt }
         ],
         temperature: 0.35,
-        max_completion_tokens: 6000,
+        max_completion_tokens: 3500,
         response_format: { type: "json_object" }
       })
     });
@@ -70,7 +79,7 @@ ${reviewerText.slice(0, 45000)}
         contents: [{ role: "user", parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: 0.35,
-          maxOutputTokens: 8192,
+          maxOutputTokens: 4096,
           responseMimeType: "application/json"
         }
       })
@@ -82,6 +91,13 @@ ${reviewerText.slice(0, 45000)}
     const message = payload?.error?.message || `${provider} API request failed.`;
     const error = new Error(message);
     error.status = response.status;
+    const retryAfter = response.headers.get("retry-after");
+    if (retryAfter) {
+      const seconds = Number(retryAfter);
+      const retryDate = Date.parse(retryAfter);
+      if (Number.isFinite(seconds)) error.retryAfterMs = seconds * 1000;
+      else if (Number.isFinite(retryDate)) error.retryAfterMs = Math.max(0, retryDate - Date.now());
+    }
     throw error;
   }
 
@@ -91,7 +107,7 @@ ${reviewerText.slice(0, 45000)}
 
   let parsed;
   try {
-    parsed = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
+    parsed = JSON.parse(raw.replace(/^```json\\s*/i, "").replace(/```$/i, "").trim());
   } catch {
     throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned incomplete or invalid JSON. Please try again.`);
   }
@@ -118,13 +134,40 @@ ${reviewerText.slice(0, 45000)}
   };
 }
 
+async function requestWithRetry(options) {
+  const maxRetries = 1;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await requestQuestionBatch(options);
+    } catch (error) {
+      const retryable = [408, 429, 500, 502, 503, 504].includes(error.status);
+      if (!retryable || attempt >= maxRetries) throw error;
+      const delayMs = getRetryDelayMs(error, attempt);
+      console.warn(`${options.provider} (${options.model}) returned ${error.status}; retrying in ${delayMs}ms.`);
+      await sleep(delayMs);
+    }
+  }
+}
+
 app.post("/api/generate", async (req, res) => {
   try {
     const { reviewerText, questionCount, questionType, title } = req.body || {};
     const groqConfigured = Boolean(process.env.GROQ_API_KEY);
     const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
 
-    if (!groqConfigured && !geminiConfigured) {
+    const providers = [];
+    if (geminiConfigured) {
+      providers.push({ provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" });
+    }
+    if (groqConfigured) {
+      providers.push({ provider: "groq", model: process.env.GROQ_MODEL || "openai/gpt-oss-20b" });
+      const backupGroqModel = process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b";
+      if (backupGroqModel !== providers[providers.length - 1].model) {
+        providers.push({ provider: "groq", model: backupGroqModel });
+      }
+    }
+
+    if (providers.length === 0) {
       return res.status(503).json({
         error: "Walang naka-configure na AI API key. Mag-set ng GROQ_API_KEY o GEMINI_API_KEY sa Render environment variables."
       });
@@ -143,13 +186,10 @@ app.post("/api/generate", async (req, res) => {
 
     const allowed = ["Multiple Choice", "Identification", "True/False", "Mixed"];
     const type = allowed.includes(questionType) ? questionType : "Mixed";
-    const primaryProvider = groqConfigured ? "groq" : "gemini";
-    let activeProvider = primaryProvider;
-    const groqModel = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
-    const geminiModel = process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
-    const batchSize = 15;
+    const batchSize = 5;
     const allQuestions = [];
     let quizTitle = String(title || "New Quiz");
+    let activeProviderIndex = 0;
 
     for (let offset = 0; offset < requestedCount; offset += batchSize) {
       const batchCount = Math.min(batchSize, requestedCount - offset);
@@ -162,30 +202,26 @@ app.post("/api/generate", async (req, res) => {
       };
 
       let batch;
-      try {
-        batch = await requestQuestionBatch({
-          ...batchOptions,
-          provider: activeProvider,
-          model: activeProvider === "groq" ? groqModel : geminiModel
-        });
-      } catch (primaryError) {
-        if (activeProvider !== "groq" || !geminiConfigured) {
-          throw primaryError;
-        }
+      const failures = [];
+      let succeeded = false;
 
-        console.warn("Groq generation failed; trying Gemini fallback:", primaryError.message);
+      for (let providerIndex = activeProviderIndex; providerIndex < providers.length; providerIndex++) {
+        const providerConfig = providers[providerIndex];
         try {
-          batch = await requestQuestionBatch({
-            ...batchOptions,
-            provider: "gemini",
-            model: geminiModel
-          });
-          activeProvider = "gemini";
-        } catch (geminiError) {
-          const error = new Error(`Hindi available ang Groq at Gemini ngayon. Groq: ${primaryError.message} Gemini: ${geminiError.message}`);
-          error.status = 503;
-          throw error;
+          batch = await requestWithRetry({ ...batchOptions, ...providerConfig });
+          activeProviderIndex = providerIndex;
+          succeeded = true;
+          break;
+        } catch (error) {
+          failures.push(`${providerConfig.provider} (${providerConfig.model}): ${error.message}`);
+          console.warn("AI provider failed; trying next configured provider:", failures[failures.length - 1]);
         }
+      }
+
+      if (!succeeded) {
+        const error = new Error(`Hindi available ang AI providers ngayon. ${failures.join(" | ")}`);
+        error.status = 503;
+        throw error;
       }
 
       if (offset === 0) quizTitle = batch.title;
