@@ -1,0 +1,309 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { supabase, isSupabaseConfigured } from "./lib/supabase";
+import { cacheQuiz, getCachedQuizzes, removeCachedQuiz, saveLocalAttempt, getPendingAttempts, markAttemptSynced, getLocalAttempts } from "./lib/localdb";
+import { extractPdfText } from "./lib/pdf";
+
+const TYPES = ["Multiple Choice", "Identification", "True/False", "Mixed"];
+const uid = () => crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+
+export default function App() {
+  const [session, setSession] = useState(null);
+  const [authMode, setAuthMode] = useState("login");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [quizzes, setQuizzes] = useState([]);
+  const [attempts, setAttempts] = useState([]);
+  const [tab, setTab] = useState("library");
+  const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [file, setFile] = useState(null);
+  const [quizTitle, setQuizTitle] = useState("");
+  const [count, setCount] = useState(10);
+  const [type, setType] = useState("Mixed");
+  const [activeQuiz, setActiveQuiz] = useState(null);
+  const [questionIndex, setQuestionIndex] = useState(0);
+  const [selected, setSelected] = useState("");
+  const [revealed, setRevealed] = useState(false);
+  const [answers, setAnswers] = useState([]);
+  const [finished, setFinished] = useState(false);
+  const [online, setOnline] = useState(navigator.onLine);
+
+  useEffect(() => {
+    const on = () => {
+      setOnline(true);
+      if (session?.user) refreshCloud();
+    };
+    const off = () => setOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => {
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
+    };
+  }, [session]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, next) => setSession(next));
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    loadLocal();
+  }, []);
+
+  useEffect(() => {
+    if (session?.user) refreshCloud();
+  }, [session]);
+
+  async function loadLocal() {
+    try {
+      const [localQuizzes, localAttempts] = await Promise.all([getCachedQuizzes(), getLocalAttempts()]);
+      setQuizzes(localQuizzes.sort((a,b) => new Date(b.created_at || 0)-new Date(a.created_at || 0)));
+      setAttempts(localAttempts.sort((a,b) => new Date(b.completed_at)-new Date(a.completed_at)));
+    } catch (e) { console.error(e); }
+  }
+
+  async function refreshCloud() {
+    if (!supabase || !session?.user) return;
+    try {
+      const [{ data: qs, error: qe }, { data: ats, error: ae }] = await Promise.all([
+        supabase.from("quizzes").select("*").order("created_at", { ascending: false }),
+        supabase.from("attempts").select("*").order("completed_at", { ascending: false })
+      ]);
+      if (qe) throw qe; if (ae) throw ae;
+      for (const q of qs || []) await cacheQuiz(q);
+      setQuizzes(qs || []);
+      setAttempts(ats || []);
+      await syncPending();
+    } catch (e) {
+      console.warn("Cloud refresh unavailable; using offline data", e);
+      await loadLocal();
+    }
+  }
+
+  async function syncPending() {
+    if (!supabase || !session?.user || !navigator.onLine) return;
+    const pending = await getPendingAttempts();
+    for (const a of pending) {
+      const { error } = await supabase.from("attempts").insert({
+        id: a.id, quiz_id: a.quiz_id, user_id: session.user.id,
+        score: a.score, total: a.total, answers: a.answers, completed_at: a.completed_at
+      });
+      if (!error || error.code === "23505") await markAttemptSynced(a.id);
+    }
+    const local = await getLocalAttempts();
+    if (local.length) setAttempts(local.sort((a,b) => new Date(b.completed_at)-new Date(a.completed_at)));
+  }
+
+  async function handleAuth(e) {
+    e.preventDefault();
+    if (!supabase) return;
+    setAuthBusy(true); setNotice("");
+    try {
+      if (authMode === "signup") {
+        const { error } = await supabase.auth.signUp({ email, password });
+        if (error) throw error;
+        setNotice("Account created. Kung kailangan ng email confirmation, tingnan ang inbox mo.");
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) throw error;
+      }
+    } catch (e) { setNotice(e.message); }
+    finally { setAuthBusy(false); }
+  }
+
+  async function generateQuiz(e) {
+    e.preventDefault();
+    if (!file) { setNotice("Pumili muna ng PDF reviewer."); return; }
+    if (!online) { setNotice("Kailangan ng internet para mag-generate ng AI quiz."); return; }
+    setLoading(true); setNotice("");
+    try {
+      const text = await extractPdfText(file);
+      if (text.length < 80) throw new Error("Mukhang scanned/image-only ang PDF. Kailangan muna itong i-OCR para mabasa.");
+      const response = await fetch("/api/generate", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reviewerText: text, questionCount: count, questionType: type, title: quizTitle || file.name.replace(/\.pdf$/i, "") })
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "Hindi nakagawa ng quiz.");
+      const newQuiz = {
+        id: uid(), user_id: session.user.id, title: body.title || quizTitle || file.name,
+        source_name: file.name, question_count: body.questions.length, questions: body.questions,
+        created_at: new Date().toISOString()
+      };
+      const { data, error } = await supabase.from("quizzes").insert(newQuiz).select().single();
+      if (error) throw error;
+      await cacheQuiz(data);
+      setQuizzes(prev => [data, ...prev.filter(q => q.id !== data.id)]);
+      setFile(null); e.target.reset(); setQuizTitle("");
+      setNotice("Quiz generated at na-save sa cloud library!");
+      setTab("library");
+    } catch (e) { setNotice(e.message); }
+    finally { setLoading(false); }
+  }
+
+  async function downloadOffline(quiz) {
+    await cacheQuiz(quiz);
+    setQuizzes(prev => prev.map(q => q.id === quiz.id ? { ...q, offlineSaved: true } : q));
+    setNotice("Na-download na ang quiz para magamit offline sa device na ito.");
+  }
+
+  async function deleteQuiz(quiz) {
+    if (!confirm("Burahin ang quiz na ito sa cloud library at offline device?")) return;
+    if (navigator.onLine && supabase) {
+      const { error } = await supabase.from("quizzes").delete().eq("id", quiz.id);
+      if (error) { setNotice(error.message); return; }
+    }
+    await removeCachedQuiz(quiz.id);
+    setQuizzes(prev => prev.filter(q => q.id !== quiz.id));
+    setNotice("Quiz removed.");
+  }
+
+  function startQuiz(quiz) {
+    setActiveQuiz(quiz); setQuestionIndex(0); setSelected(""); setRevealed(false);
+    setAnswers([]); setFinished(false); setTab("take");
+  }
+
+  function submitAnswer() {
+    if (!selected.trim()) return;
+    setRevealed(true);
+    const q = activeQuiz.questions[questionIndex];
+    const correct = normalize(selected) === normalize(q.answer);
+    setAnswers(prev => [...prev, { question_id: q.id, question: q.question, chosen: selected, correct_answer: q.answer, is_correct: correct, explanation: q.explanation }]);
+  }
+
+  function nextQuestion() {
+    if (questionIndex + 1 >= activeQuiz.questions.length) {
+      finishQuiz();
+    } else {
+      setQuestionIndex(i => i + 1); setSelected(""); setRevealed(false);
+    }
+  }
+
+  async function finishQuiz() {
+    const score = answers.filter(a => a.is_correct).length;
+    const attempt = {
+      id: uid(), quiz_id: activeQuiz.id, user_id: session.user.id,
+      score, total: activeQuiz.questions.length, answers, completed_at: new Date().toISOString()
+    };
+    await saveLocalAttempt(attempt);
+    setAttempts(prev => [attempt, ...prev]);
+    if (navigator.onLine && supabase) {
+      const { error } = await supabase.from("attempts").insert(attempt);
+      if (!error) await markAttemptSynced(attempt.id);
+    }
+    setFinished(true);
+    setTab("result");
+  }
+
+  const currentQuestion = activeQuiz?.questions?.[questionIndex];
+  const currentAnswer = answers[answers.length - 1];
+  const stats = useMemo(() => {
+    const byQuiz = {};
+    attempts.forEach(a => {
+      const key = a.quiz_id;
+      if (!byQuiz[key]) byQuiz[key] = [];
+      byQuiz[key].push(a);
+    });
+    return byQuiz;
+  }, [attempts]);
+
+  if (!isSupabaseConfigured) return <SetupScreen />;
+  if (!session) return (
+    <main className="auth-wrap">
+      <div className="auth-card">
+        <div className="brand-mark">✿</div>
+        <p className="eyebrow">YOUR LITTLE STUDY SPACE</p>
+        <h1>Quiz Bloom</h1>
+        <p className="muted">Gawing mas madali ang review, one quiz at a time.</p>
+        <form onSubmit={handleAuth} className="stack">
+          <label>Email<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/></label>
+          <label>Password<input type="password" minLength="6" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 6 characters"/></label>
+          <button className="primary" disabled={authBusy}>{authBusy ? "Please wait..." : authMode === "login" ? "Log in" : "Create account"}</button>
+        </form>
+        <button className="link-button" onClick={()=>setAuthMode(authMode==="login"?"signup":"login")}>{authMode==="login"?"Wala pang account? Sign up":"May account na? Log in"}</button>
+        {notice && <p className="notice">{notice}</p>}
+      </div>
+    </main>
+  );
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand"><span className="brand-mark small">✿</span><div><strong>Quiz Bloom</strong><small>Your personal reviewer</small></div></div>
+        <div className="top-actions"><span className={online?"online-dot":"offline-dot"} title={online?"Online":"Offline"}>{online?"Online":"Offline"}</span><button className="ghost small-btn" onClick={()=>supabase.auth.signOut()}>Log out</button></div>
+      </header>
+
+      <main className="content">
+        <section className="welcome">
+          <div><p className="eyebrow">HELLO, STUDY BUDDY ♡</p><h1>Ready to bloom?</h1><p className="muted">Your notes, quizzes, and progress in one cozy place.</p></div>
+          <div className="flower-art">✿</div>
+        </section>
+
+        {notice && <div className="notice banner"><span>{notice}</span><button onClick={()=>setNotice("")}>×</button></div>}
+
+        <nav className="tabs">
+          <button className={tab==="library"?"active":""} onClick={()=>setTab("library")}>Library</button>
+          <button className={tab==="create"?"active":""} onClick={()=>setTab("create")}>＋ Create</button>
+          <button className={tab==="history"?"active":""} onClick={()=>setTab("history")}>History</button>
+        </nav>
+
+        {tab==="library" && <section className="stack">
+          <div className="section-heading"><div><h2>My quiz library</h2><p className="muted">{quizzes.length} saved quiz{quizzes.length===1?"":"zes"}</p></div><button className="primary compact" onClick={()=>setTab("create")}>＋ New quiz</button></div>
+          {quizzes.length===0 ? <EmptyState title="Your library is waiting" text="Upload a PDF reviewer to create your first quiz."/> :
+            <div className="quiz-grid">{quizzes.map(q=><article className="quiz-card" key={q.id}>
+              <div className="card-icon">✧</div><div className="quiz-card-body"><h3>{q.title}</h3><p className="muted">{q.question_count || q.questions?.length || 0} questions · {new Date(q.created_at).toLocaleDateString()}</p>
+              <div className="mini-stats">{stats[q.id]?.length || 0} attempt{stats[q.id]?.length===1?"":"s"} {q.offlineSaved && <span className="saved-tag">✓ Offline saved</span>}</div>
+              <div className="card-actions"><button className="primary compact" onClick={()=>startQuiz(q)}>Take quiz</button><button className="secondary compact" onClick={()=>downloadOffline(q)}>↓ Offline</button><button className="icon-btn" title="Delete quiz" onClick={()=>deleteQuiz(q)}>⌫</button></div>
+              </div></article>)}</div>}
+        </section>}
+
+        {tab==="create" && <section className="panel stack">
+          <div><p className="eyebrow">AI QUIZ MAKER</p><h2>Turn your PDF into a quiz</h2><p className="muted">Text-based PDF files work best. Scanned PDFs need OCR first.</p></div>
+          <form onSubmit={generateQuiz} className="stack">
+            <label className="upload-box"><span className="upload-icon">↑</span><strong>{file ? file.name : "Choose your PDF reviewer"}</strong><small>PDF only · processed in your browser</small><input type="file" accept="application/pdf,.pdf" onChange={e=>setFile(e.target.files?.[0]||null)}/></label>
+            <label>Quiz title <input value={quizTitle} onChange={e=>setQuizTitle(e.target.value)} placeholder="e.g. Biology Chapter 1"/></label>
+            <div className="form-row"><label>Number of questions<select value={count} onChange={e=>setCount(Number(e.target.value))}>{[5,10,15,20,30,40].map(n=><option key={n}>{n}</option>)}</select></label>
+            <label>Question type<select value={type} onChange={e=>setType(e.target.value)}>{TYPES.map(t=><option key={t}>{t}</option>)}</select></label></div>
+            <button className="primary" disabled={loading || !online}>{loading?"Reading PDF and generating...":"✦ Generate quiz"}</button>
+            {!online && <small className="muted">AI generation needs internet. Your downloaded quizzes still work offline.</small>}
+          </form>
+        </section>}
+
+        {tab==="history" && <section className="stack">
+          <div><h2>Quiz history</h2><p className="muted">Every attempt is saved separately.</p></div>
+          {attempts.length===0 ? <EmptyState title="No attempts yet" text="Finish a quiz and your scores will appear here."/> :
+          <div className="history-list">{attempts.map(a=><article className="history-row" key={a.id}><div><strong>{quizzes.find(q=>q.id===a.quiz_id)?.title || "Saved quiz"}</strong><small>{new Date(a.completed_at).toLocaleString()}</small></div><div className="score-pill">{a.score}/{a.total} <small>{a.total?Math.round(a.score/a.total*100):0}%</small></div></article>)}</div>}
+        </section>}
+
+        {tab==="take" && activeQuiz && currentQuestion && !finished && <section className="panel stack">
+          <div className="quiz-progress"><button className="link-button" onClick={()=>setTab("library")}>← Back to library</button><span>Question {questionIndex+1} of {activeQuiz.questions.length}</span></div>
+          <div className="progress-track"><div style={{width:`${((questionIndex+1)/activeQuiz.questions.length)*100}%`}}/></div>
+          <p className="eyebrow">{activeQuiz.title} · {currentQuestion.type}</p>
+          <h2 className="question-text">{currentQuestion.question}</h2>
+          {currentQuestion.type==="Identification" ? <input className="answer-input" value={selected} onChange={e=>setSelected(e.target.value)} disabled={revealed} placeholder="Type your answer here..."/> :
+            <div className="choices">{(currentQuestion.choices?.length?currentQuestion.choices:["True","False"]).map(choice=><button key={choice} disabled={revealed} className={`choice ${selected===choice?"chosen":""} ${revealed && normalize(choice)===normalize(currentQuestion.answer)?"correct":""} ${revealed && selected===choice && !currentAnswer?.is_correct?"wrong":""}`} onClick={()=>setSelected(choice)}>{choice}</button>)}</div>}
+          {revealed && <div className={`feedback ${currentAnswer?.is_correct?"good":"bad"}`}><strong>{currentAnswer?.is_correct?"Correct! ✨":"Not quite!"}</strong><p>Correct answer: <b>{currentQuestion.answer}</b></p><p>{currentQuestion.explanation}</p></div>}
+          {!revealed ? <button className="primary" disabled={!selected.trim()} onClick={submitAnswer}>Submit answer</button> : <button className="primary" onClick={nextQuestion}>{questionIndex+1===activeQuiz.questions.length?"See results":"Next question →"}</button>}
+        </section>}
+
+        {tab==="result" && activeQuiz && <section className="panel result-panel stack">
+          <div className="result-flower">✿</div><p className="eyebrow">QUIZ COMPLETED</p><h2>You did it!</h2>
+          <div className="big-score">{answers.filter(a=>a.is_correct).length}<span>/{activeQuiz.questions.length}</span></div>
+          <p className="muted">{Math.round(answers.filter(a=>a.is_correct).length/activeQuiz.questions.length*100)}% correct</p>
+          <div className="result-actions"><button className="primary" onClick={()=>startQuiz(activeQuiz)}>Retake quiz</button><button className="secondary" onClick={()=>setTab("history")}>View history</button><button className="link-button" onClick={()=>setTab("library")}>Back to library</button></div>
+        </section>}
+      </main>
+      <footer>Made with care for your study days ♡</footer>
+    </div>
+  );
+}
+
+function normalize(s) { return String(s||"").trim().toLowerCase().replace(/[.,!?;:]/g,"").replace(/\s+/g," "); }
+function EmptyState({title,text}) { return <div className="empty"><span>✿</span><h3>{title}</h3><p>{text}</p></div>; }
+function SetupScreen() {
+  return <main className="auth-wrap"><div className="auth-card"><div className="brand-mark">✿</div><h1>Almost ready!</h1><p className="muted">I-set muna ang Supabase environment variables sa local <code>.env</code> file o Render dashboard.</p><p><b>Required:</b> VITE_SUPABASE_URL at VITE_SUPABASE_ANON_KEY</p><p className="muted">Tingnan ang README.md para sa setup instructions.</p></div></main>;
+}
