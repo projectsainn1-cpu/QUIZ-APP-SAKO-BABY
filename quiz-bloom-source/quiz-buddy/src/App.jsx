@@ -217,7 +217,7 @@ export default function App() {
       <div className="auth-card">
         <div className="brand-mark">✿</div>
         <p className="eyebrow">YOUR LITTLE STUDY SPACE</p>
-        <h1>Quiz Bloom</h1>
+        <h1>Quiz App For My Mhea</h1>
         <p className="muted">Gawing mas madali ang review, one quiz at a time.</p>
         <form onSubmit={handleAuth} className="stack">
           <label>Email<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/></label>
@@ -233,13 +233,13 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <div className="brand"><span className="brand-mark small">✿</span><div><strong>Quiz Bloom</strong><small>Your personal reviewer</small></div></div>
+        <div className="brand"><span className="brand-mark small">✿</span><div><strong>Quiz App For My Mhea</strong><small>Your personal reviewer</small></div></div>
         <div className="top-actions"><span className={online?"online-dot":"offline-dot"} title={online?"Online":"Offline"}>{online?"Online":"Offline"}</span><button className="ghost small-btn" onClick={()=>supabase.auth.signOut()}>Log out</button></div>
       </header>
 
       <main className="content">
         <section className="welcome">
-          <div><p className="eyebrow">HELLO, STUDY BUDDY ♡</p><h1>Ready to bloom?</h1><p className="muted">Your notes, quizzes, and progress in one cozy place.</p></div>
+          <div><p className="eyebrow">HELLO, STUDY BUDDY ♡</p><h1>Ready naka mo quiz?</h1><p className="muted">Your notes, quizzes, and progress in one cozy place.</p></div>
           <div className="flower-art">✿</div>
         </section>
 
