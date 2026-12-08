@@ -129,6 +129,9 @@ export default function App() {
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Hindi nakagawa ng quiz.");
+      if (!Array.isArray(body.questions) || body.questions.length !== count) {
+        throw new Error(`Humiling ka ng ${count} questions pero ${body.questions?.length || 0} lang ang nabuo. Walang quiz na na-save; subukan ulit.`);
+      }
       const newQuiz = {
         id: uid(), user_id: session.user.id, title: body.title || quizTitle || file.name,
         source_name: file.name, question_count: body.questions.length, questions: body.questions,
@@ -266,7 +269,7 @@ export default function App() {
           <form onSubmit={generateQuiz} className="stack">
             <label className="upload-box"><span className="upload-icon">↑</span><strong>{file ? file.name : "Choose your PDF reviewer"}</strong><small>PDF only · processed in your browser</small><input type="file" accept="application/pdf,.pdf" onChange={e=>setFile(e.target.files?.[0]||null)}/></label>
             <label>Quiz title <input value={quizTitle} onChange={e=>setQuizTitle(e.target.value)} placeholder="e.g. Biology Chapter 1"/></label>
-            <div className="form-row"><label>Number of questions<select value={count} onChange={e=>setCount(Number(e.target.value))}>{[5,10,15,20,30,40].map(n=><option key={n}>{n}</option>)}</select></label>
+            <div className="form-row"><label>Number of questions<select value={count} onChange={e=>setCount(Number(e.target.value))}>{[5,10,15,20,30,40,50].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
             <label>Question type<select value={type} onChange={e=>setType(e.target.value)}>{TYPES.map(t=><option key={t}>{t}</option>)}</select></label></div>
             <button className="primary" disabled={loading || !online}>{loading?"Reading PDF and generating...":"✦ Generate quiz"}</button>
             {!online && <small className="muted">AI generation needs internet. Your downloaded quizzes still work offline.</small>}
