@@ -1,4 +1,3 @@
-
 import express from "express";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +12,80 @@ app.use(express.json({ limit: "2mb" }));
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true, service: "quiz-bloom" });
 });
+
+async function requestQuestionBatch({ model, reviewerText, type, title, batchCount, previousQuestions }) {
+  const previous = previousQuestions.length
+    ? `\nDo not repeat or closely paraphrase these questions already generated:\n${previousQuestions.map((q, i) => `${i + 1}. ${q}`).join("\n")}\n`
+    : "";
+
+  const prompt = `
+You are an expert educational quiz writer. Use ONLY the supplied reviewer text as the source.
+
+Create EXACTLY ${batchCount} complete questions in this response. Requested type: ${type}.
+${previous}
+For Multiple Choice, provide exactly 4 choices and set answer to the exact correct choice text.
+For Identification, provide no choices and a concise answer.
+For True/False, choices must be ["True","False"] and answer must be one of those exact strings.
+For Mixed, distribute question types as evenly as possible among the three types.
+
+Return ONLY valid JSON, no markdown, in this schema:
+{"title":"short quiz title","questions":[{"type":"Multiple Choice|Identification|True/False","question":"...","choices":["..."],"answer":"...","explanation":"..."}]}
+
+Do not stop early. Every question must have a non-empty question and answer. For Identification, omit choices. Keep explanations helpful and concise. Avoid duplicates.
+
+Quiz title hint: ${String(title || "Reviewer Quiz").slice(0, 100)}
+
+REVIEWER TEXT:
+${reviewerText.slice(0, 45000)}
+`;
+
+  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${process.env.GROQ_API_KEY}`
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: "system", content: "You create accurate educational quizzes and return valid JSON only." },
+        { role: "user", content: prompt }
+      ],
+      temperature: 0.35,
+      max_completion_tokens: 6000,
+      response_format: { type: "json_object" }
+    })
+  });
+
+  const payload = await response.json();
+  if (!response.ok) {
+    console.error("Groq API error:", payload);
+    throw new Error(payload?.error?.message || "Groq API request failed.");
+  }
+
+  const raw = payload?.choices?.[0]?.message?.content || "";
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
+  } catch {
+    throw new Error("Hindi kumpleto o valid ang sagot ng AI. Pakisubukan ulit.");
+  }
+
+  if (!Array.isArray(parsed.questions)) {
+    throw new Error("Walang nabuong valid questions. Pakisubukan ulit.");
+  }
+
+  return {
+    title: String(parsed.title || title || "New Quiz"),
+    questions: parsed.questions.map((q) => ({
+      type: ["Multiple Choice", "Identification", "True/False"].includes(q.type) ? q.type : type,
+      question: String(q.question || "").trim(),
+      choices: Array.isArray(q.choices) ? q.choices.map(String).slice(0, 4) : [],
+      answer: String(q.answer || "").trim(),
+      explanation: String(q.explanation || "").trim()
+    })).filter(q => q.question && q.answer)
+  };
+}
 
 app.post("/api/generate", async (req, res) => {
   try {
@@ -30,115 +103,55 @@ app.post("/api/generate", async (req, res) => {
       });
     }
 
-    const count = Math.min(40, Math.max(1, Number(questionCount) || 10));
+    const requestedCount = Number(questionCount);
+    if (!Number.isInteger(requestedCount) || requestedCount < 1 || requestedCount > 50) {
+      return res.status(400).json({ error: "Pumili ng 1 hanggang 50 questions." });
+    }
+
     const allowed = ["Multiple Choice", "Identification", "True/False", "Mixed"];
     const type = allowed.includes(questionType) ? questionType : "Mixed";
-
     const model = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+    const batchSize = 15;
+    const allQuestions = [];
+    let quizTitle = String(title || "New Quiz");
 
-    const prompt = `
-You are an expert educational quiz writer. Use ONLY the supplied reviewer text as the source.
+    for (let offset = 0; offset < requestedCount; offset += batchSize) {
+      const batchCount = Math.min(batchSize, requestedCount - offset);
+      const batch = await requestQuestionBatch({
+        model,
+        reviewerText: reviewerText.trim(),
+        type,
+        title,
+        batchCount,
+        previousQuestions: allQuestions.map(q => q.question)
+      });
 
-Create exactly ${count} questions. Requested type: ${type}.
-
-For Multiple Choice, provide exactly 4 choices and set answer to the exact correct choice text.
-For Identification, provide no choices and a concise answer.
-For True/False, choices must be ["True","False"] and answer must be one of those exact strings.
-For Mixed, distribute question types as evenly as possible among the three types.
-
-Return ONLY valid JSON, no markdown, in this schema:
-{"title":"short quiz title","questions":[{"type":"Multiple Choice|Identification|True/False","question":"...","choices":["..."],"answer":"...","explanation":"..."}]}
-
-For Identification, omit choices. Keep explanations helpful and concise. Avoid duplicate questions.
-
-Quiz title hint: ${String(title || "Reviewer Quiz").slice(0, 100)}
-
-REVIEWER TEXT:
-${reviewerText.slice(0, 45000)}
-`;
-
-    const response = await fetch(
-      "https://api.groq.com/openai/v1/chat/completions",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${process.env.GROQ_API_KEY}`
-        },
-        body: JSON.stringify({
-          model,
-          messages: [
-            {
-              role: "system",
-              content: "You create accurate educational quizzes and return valid JSON only."
-            },
-            {
-              role: "user",
-              content: prompt
-            }
-          ],
-          temperature: 0.35,
-          max_completion_tokens: 6000,
-          response_format: { type: "json_object" }
-        })
+      if (batch.questions.length !== batchCount) {
+        return res.status(502).json({
+          error: `Hindi nakumpleto ng AI ang quiz (${allQuestions.length + batch.questions.length}/${requestedCount} questions). Walang na-save. Pakisubukan ulit.`
+        });
       }
-    );
 
-    const payload = await response.json();
-
-    if (!response.ok) {
-      console.error("Groq API error:", payload);
-      const detail = payload?.error?.message || "Groq API request failed.";
-      return res.status(response.status).json({ error: detail });
+      if (offset === 0) quizTitle = batch.title;
+      allQuestions.push(...batch.questions);
     }
 
-    const raw = payload?.choices?.[0]?.message?.content || "";
-
-    let parsed;
-    try {
-      parsed = JSON.parse(
-        raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim()
-      );
-    } catch {
-      return res.status(502).json({
-        error: "Hindi ma-parse ang sagot ng AI. Subukan ulit."
-      });
-    }
-
-    if (!Array.isArray(parsed.questions) || parsed.questions.length === 0) {
-      return res.status(502).json({
-        error: "Walang nabuong valid questions. Subukan ulit."
-      });
-    }
-
-    const questions = parsed.questions.slice(0, count).map((q, i) => ({
+    const questions = allQuestions.map((q, i) => ({
       id: `${Date.now()}-${i}`,
-      type: ["Multiple Choice", "Identification", "True/False"].includes(q.type)
-        ? q.type
-        : type,
-      question: String(q.question || "").trim(),
-      choices: Array.isArray(q.choices)
-        ? q.choices.map(String).slice(0, 6)
-        : [],
-      answer: String(q.answer || "").trim(),
-      explanation: String(q.explanation || "").trim()
-    })).filter(q => q.question && q.answer);
+      ...q
+    }));
 
-    if (!questions.length) {
+    if (questions.length !== requestedCount) {
       return res.status(502).json({
-        error: "Hindi kumpleto ang mga tanong na nabuo."
+        error: `Hindi tugma ang bilang ng questions. Requested: ${requestedCount}; generated: ${questions.length}. Walang na-save.`
       });
     }
 
-    res.json({
-      title: String(parsed.title || title || "New Quiz"),
-      questions
-    });
-
+    res.json({ title: quizTitle, questions });
   } catch (error) {
     console.error("Generate error:", error);
     res.status(500).json({
-      error: "May problema sa quiz generator. Pakisubukan ulit."
+      error: error.message || "May problema sa quiz generator. Pakisubukan ulit."
     });
   }
 });
