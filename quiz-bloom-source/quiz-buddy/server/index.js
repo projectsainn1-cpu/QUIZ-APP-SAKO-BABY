@@ -116,13 +116,40 @@ ${reviewerText.slice(0, 45000)}
     throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} did not return a valid questions list.`);
   }
 
-  const questions = parsed.questions.map((q) => ({
-    type: ["Multiple Choice", "Identification", "True/False"].includes(q.type) ? q.type : type,
-    question: String(q.question || "").trim(),
-    choices: Array.isArray(q.choices) ? q.choices.map(String).slice(0, 4) : [],
-    answer: String(q.answer || "").trim(),
-    explanation: String(q.explanation || "").trim()
-  })).filter(q => q.question && q.answer);
+  const supportedTypes = ["Multiple Choice", "Identification", "True/False"];
+  const questions = parsed.questions.map((q, index) => {
+    const generatedType = supportedTypes.includes(q.type) ? q.type : type;
+    const question = String(q.question || "").trim();
+    const choices = Array.isArray(q.choices) ? q.choices.map(choice => String(choice).trim()).filter(Boolean).slice(0, 4) : [];
+    const answer = String(q.answer || "").trim();
+    const explanation = String(q.explanation || "").trim();
+
+    // A specifically requested format is a strict contract, not a suggestion.
+    if (type !== "Mixed" && generatedType !== type) {
+      throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned ${generatedType} for question ${index + 1}; requested format was ${type}.`);
+    }
+
+    if (!question || !answer) {
+      throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned an incomplete question in this batch.`);
+    }
+
+    if (generatedType === "Multiple Choice") {
+      if (choices.length !== 4 || !choices.includes(answer)) {
+        throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned an invalid Multiple Choice question. Each one must have exactly 4 choices and the answer must match one choice.`);
+      }
+    } else if (generatedType === "Identification") {
+      if (choices.length > 0) {
+        throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned choices for an Identification question.`);
+      }
+    } else if (generatedType === "True/False") {
+      const normalizedChoices = choices.map(choice => choice.toLowerCase());
+      if (choices.length !== 2 || normalizedChoices[0] !== "true" || normalizedChoices[1] !== "false" || !["true", "false"].includes(answer.toLowerCase())) {
+        throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned an invalid True/False question.`);
+      }
+    }
+
+    return { type: generatedType, question, choices, answer, explanation };
+  });
 
   if (questions.length !== batchCount) {
     throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
