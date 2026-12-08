@@ -13,7 +13,7 @@ app.get("/api/health", (_req, res) => {
   res.json({ ok: true, service: "quiz-bloom" });
 });
 
-async function requestQuestionBatch({ model, reviewerText, type, title, batchCount, previousQuestions }) {
+async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions }) {
   const previous = previousQuestions.length
     ? `\nDo not repeat or closely paraphrase these questions already generated:\n${previousQuestions.map((q, i) => `${i + 1}. ${q}`).join("\n")}\n`
     : "";
@@ -39,61 +39,91 @@ REVIEWER TEXT:
 ${reviewerText.slice(0, 45000)}
 `;
 
-  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${process.env.GROQ_API_KEY}`
-    },
-    body: JSON.stringify({
-      model,
-      messages: [
-        { role: "system", content: "You create accurate educational quizzes and return valid JSON only." },
-        { role: "user", content: prompt }
-      ],
-      temperature: 0.35,
-      max_completion_tokens: 6000,
-      response_format: { type: "json_object" }
-    })
-  });
-
-  const payload = await response.json();
-  if (!response.ok) {
-    console.error("Groq API error:", payload);
-    throw new Error(payload?.error?.message || "Groq API request failed.");
+  let response;
+  if (provider === "groq") {
+    response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${process.env.GROQ_API_KEY}`
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: "You create accurate educational quizzes and return valid JSON only." },
+          { role: "user", content: prompt }
+        ],
+        temperature: 0.35,
+        max_completion_tokens: 6000,
+        response_format: { type: "json_object" }
+      })
+    });
+  } else {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`;
+    response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.35,
+          maxOutputTokens: 8192,
+          responseMimeType: "application/json"
+        }
+      })
+    });
   }
 
-  const raw = payload?.choices?.[0]?.message?.content || "";
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message = payload?.error?.message || `${provider} API request failed.`;
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
+  }
+
+  const raw = provider === "groq"
+    ? payload?.choices?.[0]?.message?.content || ""
+    : (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("");
+
   let parsed;
   try {
     parsed = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
   } catch {
-    throw new Error("Hindi kumpleto o valid ang sagot ng AI. Pakisubukan ulit.");
+    throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned incomplete or invalid JSON. Please try again.`);
   }
 
   if (!Array.isArray(parsed.questions)) {
-    throw new Error("Walang nabuong valid questions. Pakisubukan ulit.");
+    throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} did not return a valid questions list.`);
+  }
+
+  const questions = parsed.questions.map((q) => ({
+    type: ["Multiple Choice", "Identification", "True/False"].includes(q.type) ? q.type : type,
+    question: String(q.question || "").trim(),
+    choices: Array.isArray(q.choices) ? q.choices.map(String).slice(0, 4) : [],
+    answer: String(q.answer || "").trim(),
+    explanation: String(q.explanation || "").trim()
+  })).filter(q => q.question && q.answer);
+
+  if (questions.length !== batchCount) {
+    throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
   }
 
   return {
     title: String(parsed.title || title || "New Quiz"),
-    questions: parsed.questions.map((q) => ({
-      type: ["Multiple Choice", "Identification", "True/False"].includes(q.type) ? q.type : type,
-      question: String(q.question || "").trim(),
-      choices: Array.isArray(q.choices) ? q.choices.map(String).slice(0, 4) : [],
-      answer: String(q.answer || "").trim(),
-      explanation: String(q.explanation || "").trim()
-    })).filter(q => q.question && q.answer)
+    questions
   };
 }
 
 app.post("/api/generate", async (req, res) => {
   try {
     const { reviewerText, questionCount, questionType, title } = req.body || {};
+    const groqConfigured = Boolean(process.env.GROQ_API_KEY);
+    const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
 
-    if (!process.env.GROQ_API_KEY) {
+    if (!groqConfigured && !geminiConfigured) {
       return res.status(503).json({
-        error: "Hindi pa naka-set ang GROQ_API_KEY sa Render environment variables."
+        error: "Walang naka-configure na AI API key. Mag-set ng GROQ_API_KEY o GEMINI_API_KEY sa Render environment variables."
       });
     }
 
@@ -110,26 +140,49 @@ app.post("/api/generate", async (req, res) => {
 
     const allowed = ["Multiple Choice", "Identification", "True/False", "Mixed"];
     const type = allowed.includes(questionType) ? questionType : "Mixed";
-    const model = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+    const primaryProvider = groqConfigured ? "groq" : "gemini";
+    let activeProvider = primaryProvider;
+    const groqModel = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
+    const geminiModel = process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
     const batchSize = 15;
     const allQuestions = [];
     let quizTitle = String(title || "New Quiz");
 
     for (let offset = 0; offset < requestedCount; offset += batchSize) {
       const batchCount = Math.min(batchSize, requestedCount - offset);
-      const batch = await requestQuestionBatch({
-        model,
+      const batchOptions = {
         reviewerText: reviewerText.trim(),
         type,
         title,
         batchCount,
         previousQuestions: allQuestions.map(q => q.question)
-      });
+      };
 
-      if (batch.questions.length !== batchCount) {
-        return res.status(502).json({
-          error: `Hindi nakumpleto ng AI ang quiz (${allQuestions.length + batch.questions.length}/${requestedCount} questions). Walang na-save. Pakisubukan ulit.`
+      let batch;
+      try {
+        batch = await requestQuestionBatch({
+          ...batchOptions,
+          provider: activeProvider,
+          model: activeProvider === "groq" ? groqModel : geminiModel
         });
+      } catch (primaryError) {
+        if (activeProvider !== "groq" || !geminiConfigured) {
+          throw primaryError;
+        }
+
+        console.warn("Groq generation failed; trying Gemini fallback:", primaryError.message);
+        try {
+          batch = await requestQuestionBatch({
+            ...batchOptions,
+            provider: "gemini",
+            model: geminiModel
+          });
+          activeProvider = "gemini";
+        } catch (geminiError) {
+          const error = new Error(`Hindi available ang Groq at Gemini ngayon. Groq: ${primaryError.message} Gemini: ${geminiError.message}`);
+          error.status = 503;
+          throw error;
+        }
       }
 
       if (offset === 0) quizTitle = batch.title;
@@ -150,7 +203,7 @@ app.post("/api/generate", async (req, res) => {
     res.json({ title: quizTitle, questions });
   } catch (error) {
     console.error("Generate error:", error);
-    res.status(500).json({
+    res.status(error.status || 500).json({
       error: error.message || "May problema sa quiz generator. Pakisubukan ulit."
     });
   }
