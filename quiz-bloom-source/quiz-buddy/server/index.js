@@ -22,7 +22,7 @@ function getRetryDelayMs(error, attempt) {
   return Math.min(2000 * (2 ** attempt), 10000);
 }
 
-async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions }) {
+async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions, formatCorrection = "" }) {
   const previous = previousQuestions.length
     ? `\nDo not repeat or closely paraphrase these questions already generated:\n${previousQuestions.map((q, i) => `${i + 1}. ${q}`).join("\n")}\n`
     : "";
