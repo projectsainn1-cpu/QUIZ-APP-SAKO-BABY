@@ -14,15 +14,15 @@ jobs:
         working-directory: quiz-bloom-source/quiz-buddy
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 20
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 21
@@ -36,10 +36,20 @@ jobs:
       - name: Generate Android project
         run: npx cap add android
 
-      - name: Generate Android launcher icons
+      - name: Prepare app icon
         run: |
-          cp resources/ICONMHEA.jpg resources/icon.jpg
-          npx --yes @capacitor/assets generate --android
+          python -m pip install --user Pillow
+          python - <<'PY'
+          from PIL import Image, ImageOps
+          image = Image.open("resources/ICONMHEA.jpg").convert("RGB")
+          image = ImageOps.contain(image, (1024, 1024), Image.Resampling.LANCZOS)
+          canvas = Image.new("RGB", (1024, 1024), "white")
+          canvas.paste(image, ((1024 - image.width) // 2, (1024 - image.height) // 2))
+          canvas.save("resources/icon.png", format="PNG")
+          PY
+
+      - name: Generate Android launcher icons
+        run: npx --yes @capacitor/assets generate --android
 
       - name: Sync Capacitor
         run: npx cap sync android
@@ -51,7 +61,7 @@ jobs:
           ./gradlew assembleDebug
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: quiz-bloom-android-apk
           path: quiz-bloom-source/quiz-buddy/android/app/build/outputs/apk/debug/app-debug.apk
