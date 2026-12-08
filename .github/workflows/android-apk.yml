@@ -36,6 +36,11 @@ jobs:
       - name: Generate Android project
         run: npx cap add android
 
+      - name: Generate Android launcher icons
+        run: |
+          cp resources/ICONMHEA.jpg resources/icon.jpg
+          npx --yes @capacitor/assets generate --android
+
       - name: Sync Capacitor
         run: npx cap sync android
 
