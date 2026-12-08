@@ -1,0 +1,12 @@
+{
+  "appId": "com.quizbloom.app",
+  "appName": "Quiz Bloom",
+  "webDir": "dist",
+  "server": {
+    "url": "https://quiz-bloom.onrender.com",
+    "cleartext": false,
+    "allowNavigation": [
+      "quiz-bloom.onrender.com"
+    ]
+  }
+}
