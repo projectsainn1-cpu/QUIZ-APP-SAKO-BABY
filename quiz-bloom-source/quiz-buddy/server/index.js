@@ -24,7 +24,7 @@ function getRetryDelayMs(error, attempt) {
 
 async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions }) {
   const previous = previousQuestions.length
-    ? `\\nDo not repeat or closely paraphrase these questions already generated:\\n${previousQuestions.map((q, i) => `${i + 1}. ${q}`).join("\\n")}\\n`
+    ? `\nDo not repeat or closely paraphrase these questions already generated:\n${previousQuestions.map((q, i) => `${i + 1}. ${q}`).join("\n")}\n`
     : "";
 
   const prompt = `
@@ -107,7 +107,7 @@ ${reviewerText.slice(0, 45000)}
 
   let parsed;
   try {
-    parsed = JSON.parse(raw.replace(/^```json\\s*/i, "").replace(/```$/i, "").trim());
+    parsed = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
   } catch {
     throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned incomplete or invalid JSON. Please try again.`);
   }
