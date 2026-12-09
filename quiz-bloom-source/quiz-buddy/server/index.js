@@ -371,9 +371,21 @@ function validateCodeQuestion(q, answerMode) {
   }
   return item;
 }
+function getCodeQuizSourceExcerpt(source, maxChars = 9000) {
+  if (source.length <= maxChars) return source;
+  const segmentCount = 6;
+  const segmentSize = Math.floor(maxChars / segmentCount);
+  const segments = [];
+  for (let i = 0; i < segmentCount; i++) {
+    const start = Math.floor(i * (source.length - segmentSize) / (segmentCount - 1));
+    segments.push(source.slice(start, start + segmentSize));
+  }
+  return segments.join("\n[...middle source omitted to stay within provider limits...]\n");
+}
+
 async function callCodeQuizProvider(cfg, prompt) {
   let response;
-  if (cfg.provider === "groq") response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.GROQ_API_KEY }, body: JSON.stringify({ model: cfg.model, messages: [{ role: "system", content: "Return accurate educational quiz JSON only." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: 5000, response_format: { type: "json_object" } }) });
+  if (cfg.provider === "groq") response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.GROQ_API_KEY }, body: JSON.stringify({ model: cfg.model, messages: [{ role: "system", content: "Return accurate educational quiz JSON only." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: 2200, response_format: { type: "json_object" } }) });
   else response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(cfg.model) + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.15, maxOutputTokens: 6000, responseMimeType: "application/json" } }) });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) { const error = new Error(payload?.error?.message || cfg.provider + " API error " + response.status); error.status = response.status; throw error; }
@@ -412,21 +424,29 @@ app.post("/api/code-quiz/generate", async (req, res) => {
     for (let offset = 0; offset < count; offset += 5) {
       const batchCount = Math.min(5, count - offset), mcqDone = questions.filter(q => q.responseMode === "mcq").length;
       const mcqBatch = Math.max(0, Math.min(batchCount, mcqTotal - mcqDone)), typedBatch = batchCount - mcqBatch;
-      const prompt = ["Create exactly " + batchCount + " IT questions from the source. Use ONLY source-supported material; do not invent unrelated topics.", "Create exactly " + mcqBatch + " MCQ questions (responseMode mcq) and " + typedBatch + " typed questions (responseMode typed).", "MCQ must have exactly four distinct choices and answer must exactly match one. Typed questions omit choices.", "Use Code Understanding, Code Completion, Code Analysis, Concept/Definition, Tree/Graph, or CER only when supported by source.", "For relevant code include codeSnippet. For Tree/Graph include diagram {kind:'tree'|'graph',nodes:[{id,label,x,y}],edges:[{from,to}]}, x 35-485, y 35-225.", "Return JSON only: {title,questions:[{type,responseMode,question,choices,answer,acceptedAnswers,codeSnippet,diagram,explanation}]}", "Avoid repeating: " + questions.map(q => q.question).join(" | "), "SOURCE:\n" + source.slice(0, 45000)].join("\n");
+      const previousQuestions = questions.slice(-12).map(q => q.question.slice(0, 140));
+      const sourceExcerpt = getCodeQuizSourceExcerpt(source);
+      const prompt = ["Create exactly " + batchCount + " IT questions from the supplied source excerpts. Use ONLY source-supported material; do not invent unrelated topics.", "Create exactly " + mcqBatch + " MCQ questions (responseMode mcq) and " + typedBatch + " typed questions (responseMode typed).", "MCQ must have exactly four distinct choices and answer must exactly match one. Typed questions omit choices.", "Use Code Understanding, Code Completion, Code Analysis, Concept/Definition, Tree/Graph, or CER only when supported by source.", "For relevant code include codeSnippet. For Tree/Graph include diagram {kind:'tree'|'graph',nodes:[{id,label,x,y}],edges:[{from,to}]}, x 35-485, y 35-225.", "Return JSON only: {title,questions:[{type,responseMode,question,choices,answer,acceptedAnswers,codeSnippet,diagram,explanation}]}", "Do not repeat or paraphrase these earlier questions: " + previousQuestions.join(" | "), "SOURCE EXCERPTS (representative sections from across the uploaded material):\n" + sourceExcerpt].join("\n");
       let accepted = null;
       const failures = [];
       for (let pi = activeProvider; pi < providers.length && !accepted; pi++) {
         const cfg = providers[pi];
+        let lastValidationError = "";
         for (let attempt = 0; attempt < 2 && !accepted; attempt++) {
           try {
-            const parsed = await callCodeQuizProvider(cfg, prompt + (attempt ? "\nCorrect the validation error and regenerate the entire batch. Return JSON only." : ""));
+            const retryInstruction = attempt ? "\nThe previous response was rejected for this reason: " + lastValidationError + ". Regenerate the entire batch with different, non-duplicate questions and obey every format rule. Return JSON only." : "";
+            const parsed = await callCodeQuizProvider(cfg, prompt + retryInstruction);
             if (!Array.isArray(parsed?.questions) || parsed.questions.length !== batchCount) throw new Error("Incomplete question batch.");
             const batch = parsed.questions.map(q => validateCodeQuestion(q, answerMode));
             const keys = batch.map(q => q.question.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
             if (new Set(keys).size !== keys.length || keys.some(k => seen.has(k))) throw new Error("Duplicate question detected.");
             if (batch.filter(q => q.responseMode === "mcq").length !== mcqBatch || batch.filter(q => q.responseMode === "typed").length !== typedBatch) throw new Error("Answer mode balance mismatch.");
             accepted = { title: parsed.title, questions: batch }; activeProvider = pi;
-          } catch (error) { failures.push(cfg.provider + " (" + cfg.model + "): " + error.message); }
+          } catch (error) {
+            lastValidationError = error.message || "Invalid response";
+            failures.push(cfg.provider + " (" + cfg.model + "): " + error.message);
+            if (attempt === 0 && [429, 500, 502, 503, 504].includes(error.status)) await sleep(2500);
+          }
         }
       }
       if (!accepted) return res.status(503).json({ error: "Hindi makabuo ng valid Code Quiz batch. " + failures.join(" | ") });
