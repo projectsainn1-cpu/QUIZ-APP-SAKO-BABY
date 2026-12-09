@@ -156,7 +156,9 @@ ${reviewerText.slice(0, 45000)}
     const question = String(q.question || "").trim();
     const choices = Array.isArray(q.choices) ? q.choices.map(choice => String(choice).trim()).filter(Boolean).slice(0, 4) : [];
     const answer = String(q.answer || "").trim();
-    const explanation = String(q.explanation || "").trim();\n    const learningTarget = String(q.learningTarget || "").trim();\n    if (learningTarget.length < 4) throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} omitted the distinct learningTarget for question ${index + 1}.`);
+    const explanation = String(q.explanation || "").trim();
+    const learningTarget = String(q.learningTarget || "").trim();
+    if (learningTarget.length < 4) throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} omitted the distinct learningTarget for question ${index + 1}.`);
 
     // A specifically requested format is a strict contract, not a suggestion.
     if (type !== "Mixed" && generatedType !== type) {
@@ -185,7 +187,9 @@ ${reviewerText.slice(0, 45000)}
     return { type: generatedType, learningTarget, question, choices, answer, explanation };
   });
 
-  assertQuestionVariety(questions.map(q => ({ question: q.learningTarget + " " + q.question + " " + q.answer })), previousQuestions);\n\n  if (questions.length !== batchCount) {
+  assertQuestionVariety(questions.map(q => ({ question: q.learningTarget + " " + q.question + " " + q.answer })), previousQuestions);
+
+  if (questions.length !== batchCount) {
     throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
   }
 
@@ -389,7 +393,9 @@ function validateCodeQuestion(q, answerMode) {
   if (!["mcq", "typed"].includes(mode) || !question || !answer) throw new Error("Incomplete question or invalid response mode.");
   if (answerMode === "Multiple Choice" && mode !== "mcq") throw new Error("Wrong answer mode: expected MCQ.");
   if (answerMode === "Type answer" && mode !== "typed") throw new Error("Wrong answer mode: expected typed answer.");
-  const learningTarget = String(q.learningTarget || "").trim();\n  if (learningTarget.length < 4) throw new Error("Missing distinct learningTarget.");\n  const item = { type: String(q.type || "IT Concepts").slice(0, 80), responseMode: mode, learningTarget, question, answer, explanation: String(q.explanation || "").slice(0, 1500) };
+  const learningTarget = String(q.learningTarget || "").trim();
+  if (learningTarget.length < 4) throw new Error("Missing distinct learningTarget.");
+  const item = { type: String(q.type || "IT Concepts").slice(0, 80), responseMode: mode, learningTarget, question, answer, explanation: String(q.explanation || "").slice(0, 1500) };
   if (mode === "mcq") {
     const choices = Array.isArray(q.choices) ? q.choices.map(v => String(v).trim()).filter(Boolean) : [];
     if (choices.length !== 4 || new Set(choices.map(v => v.toLowerCase())).size !== 4 || !choices.includes(answer)) throw new Error("Invalid MCQ choices or answer.");
@@ -478,7 +484,8 @@ app.post("/api/code-quiz/generate", async (req, res) => {
             if (!Array.isArray(parsed?.questions) || parsed.questions.length !== batchCount) throw new Error("Incomplete question batch.");
             const batch = parsed.questions.map(q => validateCodeQuestion(q, answerMode));
             const keys = batch.map(q => q.question.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
-            if (new Set(keys).size !== keys.length || keys.some(k => seen.has(k))) throw new Error("Duplicate question detected.");\n            assertQuestionVariety(batch.map(q => ({ question: q.learningTarget + " " + q.question + " " + q.answer })), questions.map(q => q.learningTarget + " " + q.question + " " + q.answer));
+            if (new Set(keys).size !== keys.length || keys.some(k => seen.has(k))) throw new Error("Duplicate question detected.");
+            assertQuestionVariety(batch.map(q => ({ question: q.learningTarget + " " + q.question + " " + q.answer })), questions.map(q => q.learningTarget + " " + q.question + " " + q.answer));
             if (batch.filter(q => q.responseMode === "mcq").length !== mcqBatch || batch.filter(q => q.responseMode === "typed").length !== typedBatch) throw new Error("Answer mode balance mismatch.");
             accepted = { title: parsed.title, questions: batch }; activeProvider = pi;
           } catch (error) {
