@@ -246,10 +246,34 @@ app.post("/api/generate", async (req, res) => {
       });
     }
 
-    if (typeof reviewerText !== "string" || reviewerText.trim().length < 80) {
-      return res.status(400).json({
-        error: "Kulang ang nabasang text sa PDF. Siguraduhing text-based PDF ito."
-      });
+    if (!Array.isArray(images) || images.length > 10) {
+      return res.status(400).json({ error: "Maximum na 10 pictures lang ang puwedeng i-upload." });
+    }
+    let imageText = "";
+    if (images.length > 0) {
+      if (!geminiConfigured) {
+        return res.status(503).json({ error: "Kailangan ng GEMINI_API_KEY sa Render para mabasa ang pictures. Panatilihin ang GROQ_API_KEY bilang quiz-generation fallback." });
+      }
+      const allowedMimeTypes = ["image/jpeg", "image/png", "image/webp"];
+      let totalImageBytes = 0;
+      for (const image of images) {
+        if (!image || !allowedMimeTypes.includes(image.mimeType) || typeof image.data !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) {
+          return res.status(400).json({ error: "JPG, PNG, at WEBP pictures lang ang supported." });
+        }
+        const imageBytes = Math.floor(image.data.length * 3 / 4);
+        if (imageBytes > 5 * 1024 * 1024) {
+          return res.status(400).json({ error: "Maximum na 5 MB bawat picture." });
+        }
+        totalImageBytes += imageBytes;
+      }
+      if (totalImageBytes > 20 * 1024 * 1024) {
+        return res.status(400).json({ error: "Maximum combined size ng pictures ay 20 MB." });
+      }
+      imageText = await extractImageReviewerText(images);
+    }
+    const combinedReviewerText = [typeof reviewerText === "string" ? reviewerText.trim() : "", imageText].filter(Boolean).join("\\n\\n");
+    if (combinedReviewerText.length < 80) {
+      return res.status(400).json({ error: "Kulang ang nabasang content. Gumamit ng text-based PDF o mas malinaw na pictures." });
     }
 
     const requestedCount = Number(questionCount);
