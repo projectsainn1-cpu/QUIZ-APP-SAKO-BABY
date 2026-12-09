@@ -48,8 +48,9 @@ function getRetryDelayMs(error, attempt) {
 }
 
 async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions, formatCorrection = "" }) {
-  const previous = previousQuestions.length
-    ? `\nDo not repeat or closely paraphrase these questions already generated:\n${previousQuestions.map((q, i) => `${i + 1}. ${q}`).join("\n")}\n`
+  const recentPrevious = previousQuestions.slice(-10).map(q => String(q).slice(0, 120));
+  const previous = recentPrevious.length
+    ? `\nDo not repeat or closely paraphrase these recent questions already generated:\n${recentPrevious.map((q, i) => `${i + 1}. ${q}`).join("\n")}\n`
     : "";
 
   const prompt = `
@@ -79,7 +80,7 @@ QUESTION VARIETY IS CRITICAL:
 Quiz title hint: ${String(title || "Reviewer Quiz").slice(0, 100)}
 
 REVIEWER TEXT:
-${reviewerText.slice(0, 16000)}
+${reviewerText.slice(0, 8000)}
 `;
 
   let response;
@@ -97,7 +98,7 @@ ${reviewerText.slice(0, 16000)}
           { role: "user", content: prompt }
         ],
         temperature: 0.15,
-        max_completion_tokens: 1800,
+        max_completion_tokens: 1400,
         response_format: { type: "json_object" }
       })
     });
@@ -203,7 +204,7 @@ ${reviewerText.slice(0, 16000)}
 }
 
 async function requestWithRetry(options) {
-  const maxTransientRetries = 1;
+  const maxTransientRetries = 2;
   const maxFormatRetries = 1;
   let transientRetries = 0;
   let formatRetries = 0;
