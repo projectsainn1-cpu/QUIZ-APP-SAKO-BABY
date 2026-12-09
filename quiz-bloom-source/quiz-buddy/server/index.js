@@ -144,8 +144,19 @@ ${reviewerText.slice(0, 8000)}
     throw new Error(`Gemini returned incomplete or invalid JSON. Please try again.`);
   }
 
-  if (!Array.isArray(parsed.questions)) {
-    throw new Error(`Gemini did not return a valid questions list.`);
+  // Normalize common JSON wrappers while keeping the question list strict.
+  if (Array.isArray(parsed)) {
+    parsed = { questions: parsed };
+  } else if (parsed && typeof parsed === "object" && !Array.isArray(parsed.questions)) {
+    const alternateList = parsed.quiz?.questions || parsed.data?.questions || parsed.items;
+    if (Array.isArray(alternateList)) parsed = { ...parsed, questions: alternateList };
+  }
+
+  if (!Array.isArray(parsed?.questions)) {
+    const error = new Error(`${provider === "groq" ? "Groq" : "Gemini"} did not return a valid questions list.`);
+    error.code = "INVALID_QUESTION_LIST";
+    error.responseKeys = parsed && typeof parsed === "object" ? Object.keys(parsed).slice(0, 12) : [];
+    throw error;
   }
 
   const supportedTypes = ["Multiple Choice", "Identification", "True/False"];
@@ -220,6 +231,13 @@ async function requestWithRetry(options) {
         ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions] }
         : batch;
     } catch (error) {
+      if (error.code === "INVALID_QUESTION_LIST" && formatRetries < maxFormatRetries) {
+        formatRetries += 1;
+        formatCorrection = `\\nIMPORTANT: Your previous response was valid JSON but did not contain a top-level "questions" array. Return exactly this structure: {"title":"...","questions":[...]}. Requested type: ${options.type}. Generate exactly ${options.batchCount} questions and follow every requested type rule. Return JSON only; do not wrap it in another object.\\n`;
+        console.warn(`${options.provider} (${options.model}) returned JSON without a questions array; retrying once with the required response structure.`);
+        continue;
+      }
+
       if (error.code === "INCOMPLETE_QUESTION_BATCH") {
         const partial = Array.isArray(error.partialQuestions) ? error.partialQuestions : [];
         const remaining = options.batchCount - partial.length;
