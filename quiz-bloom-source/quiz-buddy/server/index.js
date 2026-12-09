@@ -104,22 +104,17 @@ REVIEWER TEXT:
 ${reviewerText.slice(0, 8000)}
 `;
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": process.env.GEMINI_API_KEY
-    },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.35,
-        maxOutputTokens: 4096,
-        responseMimeType: "application/json"
-      }
-    })
-  });
+  const response = provider === "groq"
+    ? await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.GROQ_API_KEY}` },
+        body: JSON.stringify({ model, messages: [{ role: "system", content: "You create accurate educational quizzes and return valid JSON only." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: 1400, response_format: { type: "json_object" } })
+      })
+    : await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.35, maxOutputTokens: 4096, responseMimeType: "application/json" } })
+      });
 
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -140,7 +135,7 @@ ${reviewerText.slice(0, 8000)}
     throw error;
   }
 
-  const raw = (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("");
+  const raw = provider === "groq" ? payload?.choices?.[0]?.message?.content || "" : (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("");
 
   let parsed;
   try {
