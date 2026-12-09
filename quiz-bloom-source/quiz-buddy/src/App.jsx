@@ -126,11 +126,20 @@ export default function App() {
     if (!online) { setNotice("Kailangan ng internet para mag-generate ng AI quiz."); return; }
     setLoading(true); setNotice("");
     try {
-      const text = await extractPdfText(file);
-      if (text.length < 80) throw new Error("Mukhang scanned/image-only ang PDF. Kailangan muna itong i-OCR para mabasa.");
+      const text = file ? await extractPdfText(file) : "";
+      const images = await Promise.all(imageFiles.map(async image => {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result));
+          reader.onerror = () => reject(new Error("Hindi mabasa ang isang uploaded picture."));
+          reader.readAsDataURL(image);
+        });
+        return { mimeType: image.type, data: dataUrl.split(",")[1] };
+      }));
+      const sourceTitle = quizTitle || file?.name?.replace(/\.pdf$/i, "") || imageFiles[0]?.name?.replace(/\.[^.]+$/, "") || "Picture Reviewer";
       const response = await fetch("/api/generate", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reviewerText: text, questionCount: count, questionType: type, title: quizTitle || file.name.replace(/\.pdf$/i, "") })
+        body: JSON.stringify({ reviewerText: text, images, questionCount: count, questionType: type, title: sourceTitle })
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Hindi nakagawa ng quiz.");
@@ -138,8 +147,9 @@ export default function App() {
         throw new Error(`Humiling ka ng ${count} questions pero ${body.questions?.length || 0} lang ang nabuo. Walang quiz na na-save; subukan ulit.`);
       }
       const newQuiz = {
-        id: uid(), user_id: session.user.id, title: body.title || quizTitle || file.name,
-        source_name: file.name, question_count: body.questions.length, questions: body.questions,
+        id: uid(), user_id: session.user.id, title: body.title || sourceTitle,
+        source_name: [file?.name, ...imageFiles.map(image => image.name)].filter(Boolean).join(", "),
+        question_count: body.questions.length, questions: body.questions,
         created_at: new Date().toISOString()
       };
       const { data, error } = await supabase.from("quizzes").insert(newQuiz).select().single();
@@ -272,7 +282,9 @@ export default function App() {
         {tab==="create" && <section className="panel stack">
           <div><p className="eyebrow">AI QUIZ MAKER</p><h2>Turn your notes into a quiz</h2><p className="muted">Upload one PDF, up to 10 pictures, or combine both. JPG, PNG, and WEBP are supported.</p></div>
           <form onSubmit={generateQuiz} className="stack">
-            <label className="upload-box"><span className="upload-icon">↑</span><strong>{file ? file.name : "Choose a PDF reviewer (optional)"}</strong><small>PDF · puwedeng isabay sa pictures</small><input type="file" accept="application/pdf,.pdf" onChange={e=>setFile(e.target.files?.[0]||null)}/></label>\n            <label className="upload-box"><span className="upload-icon">▧</span><strong>Choose pictures (up to 10)</strong><small>JPG, PNG, WEBP · maximum 5 MB bawat picture</small><input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>{const selected=Array.from(e.target.files||[]);setImageFiles(prev=>[...prev,...selected].slice(0,10));e.target.value="";}}/></label>\n            {imageFiles.length>0 && <div className="uploaded-images"><strong>{imageFiles.length}/10 pictures selected</strong>{imageFiles.map((image,index)=><div className="uploaded-image-row" key={`${image.name}-${image.size}-${index}`}><span>{image.name}</span><button type="button" className="link-button" onClick={()=>setImageFiles(prev=>prev.filter((_,i)=>i!==index))}>Remove</button></div>)}</div>}
+            <label className="upload-box"><span className="upload-icon">↑</span><strong>{file ? file.name : "Choose a PDF reviewer (optional)"}</strong><small>PDF · puwedeng isabay sa pictures</small><input type="file" accept="application/pdf,.pdf" onChange={e=>setFile(e.target.files?.[0]||null)}/></label>
+            <label className="upload-box"><span className="upload-icon">▧</span><strong>Choose pictures (up to 10)</strong><small>JPG, PNG, WEBP · maximum 5 MB bawat picture</small><input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>{const selected=Array.from(e.target.files||[]);setImageFiles(prev=>[...prev,...selected].slice(0,10));e.target.value="";}}/></label>
+            {imageFiles.length>0 && <div className="uploaded-images"><strong>{imageFiles.length}/10 pictures selected</strong>{imageFiles.map((image,index)=><div className="uploaded-image-row" key={`${image.name}-${image.size}-${index}`}><span>{image.name}</span><button type="button" className="link-button" onClick={()=>setImageFiles(prev=>prev.filter((_,i)=>i!==index))}>Remove</button></div>)}</div>}
             <label>Quiz title <input value={quizTitle} onChange={e=>setQuizTitle(e.target.value)} placeholder="e.g. Biology Chapter 1"/></label>
             <div className="form-row"><label>Number of questions<select value={count} onChange={e=>setCount(Number(e.target.value))}>{[5,10,15,20,30,40,50].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
             <label>Question type<select value={type} onChange={e=>setType(e.target.value)}>{TYPES.map(t=><option key={t}>{t}</option>)}</select></label></div>
@@ -280,7 +292,6 @@ export default function App() {
             {!online && <small className="muted">AI generation needs internet. Your downloaded quizzes still work offline.</small>}
           </form>
         </section>}
-
         {tab==="history" && <section className="stack">
           <div><h2>Quiz history</h2><p className="muted">Every attempt is saved separately.</p></div>
           {attempts.length===0 ? <EmptyState title="No attempts yet" text="Finish a quiz and your scores will appear here."/> :
