@@ -146,11 +146,11 @@ ${reviewerText.slice(0, 8000)}
   try {
     parsed = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
   } catch {
-    throw new Error(`${Gemini} returned incomplete or invalid JSON. Please try again.`);
+    throw new Error(`Gemini returned incomplete or invalid JSON. Please try again.`);
   }
 
   if (!Array.isArray(parsed.questions)) {
-    throw new Error(`${Gemini} did not return a valid questions list.`);
+    throw new Error(`Gemini did not return a valid questions list.`);
   }
 
   const supportedTypes = ["Multiple Choice", "Identification", "True/False"];
@@ -164,25 +164,25 @@ ${reviewerText.slice(0, 8000)}
 
     // A specifically requested format is a strict contract, not a suggestion.
     if (type !== "Mixed" && generatedType !== type) {
-      throw new Error(`${Gemini} returned ${generatedType} for question ${index + 1}; requested format was ${type}.`);
+      throw new Error(`Gemini returned ${generatedType} for question ${index + 1}; requested format was ${type}.`);
     }
 
     if (!question || !answer) {
-      throw new Error(`${Gemini} returned an incomplete question in this batch.`);
+      throw new Error(`Gemini returned an incomplete question in this batch.`);
     }
 
     if (generatedType === "Multiple Choice") {
       if (choices.length !== 4 || !choices.includes(answer)) {
-        throw new Error(`${Gemini} returned an invalid Multiple Choice question. Each one must have exactly 4 choices and the answer must match one choice.`);
+        throw new Error(`Gemini returned an invalid Multiple Choice question. Each one must have exactly 4 choices and the answer must match one choice.`);
       }
     } else if (generatedType === "Identification") {
       if (choices.length > 0) {
-        throw new Error(`${Gemini} returned choices for an Identification question.`);
+        throw new Error(`Gemini returned choices for an Identification question.`);
       }
     } else if (generatedType === "True/False") {
       const normalizedChoices = choices.map(choice => choice.toLowerCase());
       if (choices.length !== 2 || normalizedChoices[0] !== "true" || normalizedChoices[1] !== "false" || !["true", "false"].includes(answer.toLowerCase())) {
-        throw new Error(`${Gemini} returned an invalid True/False question.`);
+        throw new Error(`Gemini returned an invalid True/False question.`);
       }
     }
 
@@ -192,7 +192,7 @@ ${reviewerText.slice(0, 8000)}
   assertQuestionVariety(questions.map(q => ({ question: q.learningTarget + " " + q.question + " " + q.answer })), previousQuestions);
 
   if (questions.length !== batchCount) {
-    throw new Error(`${Gemini} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
+    throw new Error(`Gemini generated ${questions.length} of ${batchCount} requested questions in this batch.`);
   }
 
   return {
