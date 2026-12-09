@@ -187,7 +187,11 @@ ${reviewerText.slice(0, 8000)}
   assertQuestionVariety(questions.map(q => ({ question: q.learningTarget + " " + q.question + " " + q.answer })), previousQuestions);
 
   if (questions.length !== batchCount) {
-    throw new Error(`Gemini generated ${questions.length} of ${batchCount} requested questions in this batch.`);
+    const error = new Error(`${provider === "groq" ? "Groq" : "Gemini"} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
+    error.code = "INCOMPLETE_QUESTION_BATCH";
+    error.partialQuestions = questions;
+    error.partialTitle = String(parsed.title || title || "New Quiz");
+    throw error;
   }
 
   return {
@@ -199,17 +203,48 @@ ${reviewerText.slice(0, 8000)}
 async function requestWithRetry(options) {
   const maxTransientRetries = 2;
   const maxFormatRetries = 1;
+  const maxPartialRetries = 2;
   let transientRetries = 0;
   let formatRetries = 0;
+  let partialRetries = 0;
   let formatCorrection = "";
   let fallbackAttempted = false;
+  let collectedQuestions = [];
+  const originalBatchCount = options.batchCount;
+  let collectedTitle = "";
 
   while (true) {
     try {
-      return await requestQuestionBatch({ ...options, formatCorrection });
+      const batch = await requestQuestionBatch({ ...options, formatCorrection });
+      return collectedQuestions.length
+        ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions] }
+        : batch;
     } catch (error) {
-      const formatError = /returned (?:Multiple Choice|Identification|True\/False) for question|invalid Multiple Choice question|choices for an Identification question|invalid True\/False question/i.test(error.message || "");
+      if (error.code === "INCOMPLETE_QUESTION_BATCH") {
+        const partial = Array.isArray(error.partialQuestions) ? error.partialQuestions : [];
+        const remaining = options.batchCount - partial.length;
+        if (partial.length > 0 && remaining > 0 && partialRetries < maxPartialRetries) {
+          collectedQuestions.push(...partial);
+          collectedTitle = collectedTitle || error.partialTitle || "";
+          partialRetries += 1;
+          options = {
+            ...options,
+            batchCount: remaining,
+            previousQuestions: [...options.previousQuestions, ...partial.map(q => q.question)]
+          };
+          formatCorrection = `\nIMPORTANT: Your previous response supplied only ${partial.length} of ${partial.length + remaining} questions. Generate EXACTLY the ${remaining} missing questions now. Do not repeat or paraphrase any previously generated question. Return only valid JSON.\n`;
+          transientRetries = 0;
+          formatRetries = 0;
+          console.warn(`${options.provider} (${options.model}) returned an incomplete batch; requesting the remaining ${remaining} question(s) (attempt ${partialRetries} of ${maxPartialRetries}).`);
+          continue;
+        }
+        const totalGenerated = collectedQuestions.length + partial.length;
+        const incomplete = new Error(`Hindi kumpleto ang generated batch: ${totalGenerated} of ${originalBatchCount} questions lang ang nabuo matapos ang ${partialRetries} follow-up attempt(s). Walang na-save. Pakisubukan ulit.`);
+        incomplete.status = 502;
+        throw incomplete;
+      }
 
+      const formatError = /returned (?:Multiple Choice|Identification|True\/False) for question|invalid Multiple Choice question|choices for an Identification question|invalid True\/False question/i.test(error.message || "");
       if (formatError && options.type !== "Mixed" && formatRetries < maxFormatRetries) {
         formatRetries += 1;
         formatCorrection = `\nIMPORTANT CORRECTION: Your previous response violated the requested format. The exact validation error was: ${error.message}. Regenerate the ENTIRE batch. Every question.type must be exactly "${options.type}" and every question must follow that format's rules. Do not mix formats. Return only the corrected JSON.\n`;
@@ -220,14 +255,14 @@ async function requestWithRetry(options) {
       const varietyError = /Repeated or rephrased question detected/i.test(error.message || "");
       if (varietyError && formatRetries < maxFormatRetries) {
         formatRetries += 1;
-        formatCorrection = "\\nIMPORTANT: Your previous batch repeated or paraphrased an earlier question. Generate an entirely different batch testing different facts, concepts, or reasoning tasks. Do not change only wording, names, numbers, or question type.\\n";
+        formatCorrection = "\nIMPORTANT: Your previous batch repeated or paraphrased an earlier question. Generate an entirely different batch testing different facts, concepts, or reasoning tasks. Do not change only wording, names, numbers, or question type.\n";
         continue;
       }
 
       const retryable = [408, 429, 500, 502, 503, 504].includes(error.status);
       if (!retryable || transientRetries >= maxTransientRetries) {
-        // Only fail over to another Gemini model after repeated 503 service-unavailable
-        // responses. Never use model failover to bypass 429 quota/rate-limit errors.
+        // Only fail over to Groq after Gemini's bounded retries on HTTP 503.
+        // Never use provider fallback to bypass HTTP 429 quota/rate-limit errors.
         const groqModel = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
         if (error.status === 503 && !fallbackAttempted && options.provider === "gemini" && process.env.GROQ_API_KEY) {
           console.warn(`gemini (${options.model}) remained unavailable after retries; trying Groq fallback model ${groqModel}.`);
