@@ -235,6 +235,7 @@ export default function App() {
     if (!selected.trim()) return;
     const q = activeQuiz.questions[questionIndex];
     let correct = normalize(selected) === normalize(q.answer);
+    let gradingStatus = "graded";
     let feedback = q.explanation || "";
     if (q.responseMode === "typed" && activeQuiz.quiz_mode === "code") {
       setLoading(true);
@@ -248,14 +249,41 @@ export default function App() {
         correct = result.isCorrect === true;
         feedback = result.feedback || feedback;
       } catch (error) {
-        setNotice(error.message + " Hindi muna mamarkahang correct ang typed answer.");
-        correct = false;
+        const knownAnswers = [q.answer, ...(q.acceptedAnswers || [])];
+        const exactMatch = knownAnswers.some(answer => normalize(selected) === normalize(answer));
+        if (exactMatch) {
+          correct = true;
+          feedback = "Exact match sa expected/accepted answer. Na-check locally dahil unavailable ang AI grader.";
+        } else {
+          correct = null;
+          gradingStatus = "pending";
+          feedback = "Hindi available ang AI grader. Hindi mamarkahang wrong ang sagot mo; puwede mong i-retry ang checking.";
+        }
+        setNotice(error.message + " Naka-pending ang typed answer; hindi ito ibinilang na incorrect.");
       } finally { setLoading(false); }
     } else if (q.responseMode === "typed" && q.acceptedAnswers?.length) {
       correct = q.acceptedAnswers.some(a => normalize(selected) === normalize(a));
     }
     setRevealed(true);
-    setAnswers(prev => [...prev, { question_id: q.id, question: q.question, chosen: selected, correct_answer: q.answer, is_correct: correct, explanation: feedback }]);
+    setAnswers(prev => [...prev, { question_id: q.id, question: q.question, chosen: selected, correct_answer: q.answer, accepted_answers: q.acceptedAnswers || [], is_correct: correct, grading_status: gradingStatus, explanation: feedback }]);
+  }
+
+  async function retryPendingAnswer() {
+    const answer = answers[answers.length - 1];
+    if (!answer || answer.grading_status !== "pending") return;
+    setLoading(true);
+    try {
+      const response = await fetch("/api/code-quiz/grade", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: answer.question, expectedAnswer: answer.correct_answer, acceptedAnswers: answer.accepted_answers || [], explanation: answer.explanation, userAnswer: answer.chosen })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Hindi ma-check ang answer.");
+      setAnswers(prev => prev.map((item, index) => index === prev.length - 1 ? { ...item, is_correct: result.isCorrect === true, grading_status: "graded", explanation: result.feedback || item.explanation } : item));
+      setNotice("Na-check na ulit ang typed answer.");
+    } catch (error) {
+      setNotice(error.message + " Pending pa rin ang sagot mo; hindi ito mamarkahang incorrect.");
+    } finally { setLoading(false); }
   }
 
   function nextQuestion() {
@@ -388,14 +416,15 @@ export default function App() {
           {currentQuestion.diagram && <DiagramView diagram={currentQuestion.diagram}/>}
           {currentQuestion.responseMode==="typed" || currentQuestion.type==="Identification" ? <textarea className="answer-input code-answer" value={selected} onChange={e=>setSelected(e.target.value)} disabled={revealed} placeholder={currentQuestion.type==="Code Completion"?"Type the missing/next C code here...":"Type your answer here..."}/> :
             <div className="choices">{(currentQuestion.choices?.length?currentQuestion.choices:["True","False"]).map(choice=><button key={choice} disabled={revealed} className={`choice ${selected===choice?"chosen":""} ${revealed && normalize(choice)===normalize(currentQuestion.answer)?"correct":""} ${revealed && selected===choice && !currentAnswer?.is_correct?"wrong":""}`} onClick={()=>setSelected(choice)}>{choice}</button>)}</div>}
-          {revealed && <div className={`feedback ${currentAnswer?.is_correct?"good":"bad"}`}><strong>{currentAnswer?.is_correct?"Correct! ✨":"Not quite!"}</strong><p>Correct answer: <b>{currentQuestion.answer}</b></p><p>{currentAnswer?.explanation || currentQuestion.explanation}</p></div>}
+          {revealed && <div className={`feedback ${currentAnswer?.grading_status==="pending"?"pending":currentAnswer?.is_correct?"good":"bad"}`}><strong>{currentAnswer?.grading_status==="pending"?"Needs review":currentAnswer?.is_correct?"Correct! ✨":"Not quite!"}</strong>{currentAnswer?.grading_status!=="pending" && <p>Correct answer: <b>{currentQuestion.answer}</b></p>}<p>{currentAnswer?.explanation || currentQuestion.explanation}</p>{currentAnswer?.grading_status==="pending" && <button className="secondary" disabled={loading} onClick={retryPendingAnswer}>{loading?"Retrying...":"Retry AI grading"}</button>}</div>}
           {!revealed ? <button className="primary" disabled={!selected.trim() || loading} onClick={submitAnswer}>{loading?"Checking answer...":"Submit answer"}</button> : <button className="primary" onClick={nextQuestion}>{questionIndex+1===activeQuiz.questions.length?"See results":"Next question →"}</button>}
         </section>}
 
         {tab==="result" && activeQuiz && <section className="panel result-panel stack">
           <div className="result-flower">✿</div><p className="eyebrow">QUIZ COMPLETED</p><h2>You did it!</h2>
-          <div className="big-score">{answers.filter(a=>a.is_correct).length}<span>/{activeQuiz.questions.length}</span></div>
-          <p className="muted">{Math.round(answers.filter(a=>a.is_correct).length/activeQuiz.questions.length*100)}% correct</p>
+          <div className="big-score">{answers.filter(a=>a.is_correct === true).length}<span>/{Math.max(0, activeQuiz.questions.length - answers.filter(a=>a.grading_status==="pending").length)}</span></div>
+          <p className="muted">{Math.round(answers.filter(a=>a.is_correct === true).length/Math.max(1, activeQuiz.questions.length - answers.filter(a=>a.grading_status==="pending").length)*100)}% of checked answers correct</p>
+          {answers.some(a=>a.grading_status==="pending") && <p className="notice">{answers.filter(a=>a.grading_status==="pending").length} typed answer(s) pending AI review. Hindi isinama sa incorrect count.</p>}
           <div className="result-actions"><button className="primary" onClick={()=>startQuiz(activeQuiz)}>Retake quiz</button><button className="secondary" onClick={()=>setTab("history")}>View history</button><button className="link-button" onClick={()=>setTab("library")}>Back to library</button></div>
         </section>}
       </main>
