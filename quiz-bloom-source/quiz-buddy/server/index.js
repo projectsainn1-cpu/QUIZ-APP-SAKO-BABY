@@ -228,10 +228,10 @@ async function requestWithRetry(options) {
       if (!retryable || transientRetries >= maxTransientRetries) {
         // Only fail over to another Gemini model after repeated 503 service-unavailable
         // responses. Never use model failover to bypass 429 quota/rate-limit errors.
-        const fallbackModel = options.fallbackModel || "gemini-3.8-flash";
-        if (error.status === 503 && !fallbackAttempted && fallbackModel && fallbackModel !== options.model) {
-          console.warn(`gemini (${options.model}) remained unavailable after retries; trying fallback model ${fallbackModel}.`);
-          options = { ...options, model: fallbackModel };
+        const groqModel = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
+        if (error.status === 503 && !fallbackAttempted && options.provider === "gemini" && process.env.GROQ_API_KEY) {
+          console.warn(`gemini (${options.model}) remained unavailable after retries; trying Groq fallback model ${groqModel}.`);
+          options = { ...options, provider: "groq", model: groqModel };
           fallbackAttempted = true;
           transientRetries = 0;
           continue;
@@ -278,16 +278,11 @@ app.post("/api/generate", async (req, res) => {
   try {
     const { reviewerText, images = [], questionCount, questionType, title } = req.body || {};
     const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
-    const providerConfig = {
-      provider: "gemini",
-      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
-      fallbackModel: process.env.GEMINI_FALLBACK_MODEL || "gemini-3.8-flash"
-    };
+    const groqConfigured = Boolean(process.env.GROQ_API_KEY);
+    const providerConfig = { provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" };
 
-    if (!geminiConfigured) {
-      return res.status(503).json({
-        error: "Walang naka-configure na Gemini API key. Mag-set ng GEMINI_API_KEY sa Render environment variables."
-      });
+    if (!geminiConfigured && !groqConfigured) {
+      return res.status(503).json({ error: "Mag-configure ng GEMINI_API_KEY (primary) o GROQ_API_KEY (backup) sa Render." });
     }
 
     if (!Array.isArray(images) || images.length > 10) {
