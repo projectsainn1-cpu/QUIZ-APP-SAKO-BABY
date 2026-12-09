@@ -345,6 +345,102 @@ app.post("/api/generate", async (req, res) => {
   }
 });
 
+
+app.post("/api/code-quiz/generate", async (req, res) => {
+  try {
+    const { reviewerText, images = [], questionCount, answerMode = "Both", title } = req.body || {};
+    if (!Array.isArray(images) || images.length > 10) return res.status(400).json({ error: "Maximum 10 pictures." });
+    if (images.length && !process.env.GEMINI_API_KEY) return res.status(503).json({ error: "GEMINI_API_KEY is needed to read uploaded pictures." });
+    let imageText = "";
+    if (images.length) {
+      const allowed = ["image/jpeg", "image/png", "image/webp"];
+      let total = 0;
+      for (const image of images) {
+        if (!image || !allowed.includes(image.mimeType) || typeof image.data !== "string") return res.status(400).json({ error: "Only JPG, PNG, and WEBP images are supported." });
+        const bytes = Math.floor(image.data.length * 3 / 4);
+        if (bytes > 5 * 1024 * 1024) return res.status(400).json({ error: "Maximum 5 MB per picture." });
+        total += bytes;
+      }
+      if (total > 20 * 1024 * 1024) return res.status(400).json({ error: "Maximum combined picture size is 20 MB." });
+      imageText = await extractImageReviewerText(images);
+    }
+    const source = [typeof reviewerText === "string" ? reviewerText.trim() : "", imageText].filter(Boolean).join("\n\n");
+    if (source.length < 80) return res.status(400).json({ error: "Kulang ang nabasang IT content. Gumamit ng malinaw na PDF o pictures." });
+    const count = Number(questionCount);
+    if (!Number.isInteger(count) || count < 1 || count > 50) return res.status(400).json({ error: "Pumili ng 1 hanggang 50 questions." });
+    if (!["Both", "Multiple Choice", "Type answer"].includes(answerMode)) return res.status(400).json({ error: "Invalid answer mode." });
+    const providers = [];
+    if (process.env.GEMINI_API_KEY) providers.push({ provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" });
+    if (process.env.GROQ_API_KEY) providers.push({ provider: "groq", model: process.env.GROQ_MODEL || "openai/gpt-oss-20b" });
+    if (process.env.GROQ_API_KEY && (process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b") !== (process.env.GROQ_MODEL || "openai/gpt-oss-20b")) providers.push({ provider: "groq", model: process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b" });
+    if (!providers.length) return res.status(503).json({ error: "Configure GEMINI_API_KEY or GROQ_API_KEY in Render." });
+    const questions = [];
+    let quizTitle = String(title || "IT Code Quiz");
+    let activeProvider = 0;
+    for (let offset = 0; offset < count; offset += 5) {
+      const batchCount = Math.min(5, count - offset);
+      const prompt = [
+        "Create exactly " + batchCount + " IT/programming quiz questions from the source below. Use ONLY source-supported code, terms, definitions, and Tree/Graph material. Do not invent unrelated topics.",
+        "Requested answer mode: " + answerMode + ". Both means mix mcq and typed. Multiple Choice means all mcq. Type answer means all typed.",
+        "Use categories Code Understanding, Code Completion, Code Analysis, Concept/Definition, Tree/Graph, or CER only if the uploaded material supports them.",
+        "For code questions include codeSnippet when relevant. For code completion show a blank marker. For Tree/Graph questions include diagram {kind:'tree'|'graph',nodes:[{id,label,x,y}],edges:[{from,to}]}, with coordinates x 35-485 and y 35-225.",
+        "Typed questions omit choices and include answer plus optional acceptedAnswers. MCQ has exactly four choices and answer exactly matches one.",
+        "Return JSON only: {title,questions:[{type,responseMode:'mcq'|'typed',question,choices,answer,acceptedAnswers,codeSnippet,diagram,explanation}]}.",
+        "Source title: " + String(title || "IT Code Quiz").slice(0, 100),
+        "SOURCE:\n" + source.slice(0, 45000)
+      ].join("\n");
+      let batch = null;
+      const failures = [];
+      for (let pi = activeProvider; pi < providers.length; pi++) {
+        const cfg = providers[pi];
+        try {
+          let response;
+          if (cfg.provider === "groq") {
+            response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+              method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.GROQ_API_KEY },
+              body: JSON.stringify({ model: cfg.model, messages: [{ role: "system", content: "Return accurate educational quiz JSON only." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: 5000, response_format: { type: "json_object" } })
+            });
+          } else {
+            response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(cfg.model) + ":generateContent", {
+              method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
+              body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.15, maxOutputTokens: 6000, responseMimeType: "application/json" } })
+            });
+          }
+          const payload = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(payload?.error?.message || cfg.provider + " API error " + response.status);
+          const raw = cfg.provider === "groq" ? payload?.choices?.[0]?.message?.content || "" : (payload?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
+          const parsed = JSON.parse(raw.replace(/^\x60\x60\x60json\s*/i, "").replace(/\x60\x60\x60$/i, "").trim());
+          if (!Array.isArray(parsed.questions) || parsed.questions.length !== batchCount) throw new Error("Incomplete question batch.");
+          batch = parsed;
+          activeProvider = pi;
+          break;
+        } catch (error) { failures.push(cfg.provider + ": " + error.message); }
+      }
+      if (!batch) return res.status(503).json({ error: "Hindi makabuo ng Code Quiz. " + failures.join(" | ") });
+      if (offset === 0) quizTitle = String(batch.title || quizTitle);
+      for (const q of batch.questions) {
+        const responseMode = q.responseMode === "typed" ? "typed" : "mcq";
+        if (answerMode === "Multiple Choice" && responseMode !== "mcq") throw new Error("AI returned the wrong answer mode.");
+        if (answerMode === "Type answer" && responseMode !== "typed") throw new Error("AI returned the wrong answer mode.");
+        const question = String(q.question || "").trim(), answer = String(q.answer || "").trim();
+        const choices = Array.isArray(q.choices) ? q.choices.map(v => String(v).trim()).filter(Boolean).slice(0, 4) : [];
+        if (!question || !answer || (responseMode === "mcq" && (choices.length !== 4 || !choices.includes(answer)))) throw new Error("AI returned an invalid question format.");
+        const item = { type: String(q.type || "IT Concepts"), responseMode, question, answer, explanation: String(q.explanation || "") };
+        if (responseMode === "mcq") item.choices = choices;
+        else if (Array.isArray(q.acceptedAnswers)) item.acceptedAnswers = q.acceptedAnswers.map(String).slice(0, 3);
+        if (q.codeSnippet) item.codeSnippet = String(q.codeSnippet).slice(0, 5000);
+        if (q.diagram && ["tree", "graph"].includes(q.diagram.kind) && Array.isArray(q.diagram.nodes) && Array.isArray(q.diagram.edges)) item.diagram = q.diagram;
+        questions.push(item);
+      }
+    }
+    if (questions.length !== count) return res.status(502).json({ error: "Hindi kumpleto ang Code Quiz. Walang na-save." });
+    res.json({ title: quizTitle, questions: questions.map((q, i) => ({ id: Date.now() + "-" + i, ...q })) });
+  } catch (error) {
+    console.error("Code Quiz generation error:", error);
+    res.status(500).json({ error: error.message || "May problema sa Code Quiz generator." });
+  }
+});
+
 app.use(express.static(distPath));
 
 app.get("*", (_req, res) =>
