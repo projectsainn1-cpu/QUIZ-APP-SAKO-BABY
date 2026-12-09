@@ -217,7 +217,7 @@ async function extractImageReviewerText(images) {
     error.status = response.status;
     throw error;
   }
-  const extracted = (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("\\n").trim();
+  const extracted = (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("\n").trim();
   if (extracted.length < 30) throw new Error("Walang sapat na nabasang content mula sa uploaded pictures. Gumamit ng mas malinaw na images.");
   return extracted;
 }
@@ -271,7 +271,7 @@ app.post("/api/generate", async (req, res) => {
       }
       imageText = await extractImageReviewerText(images);
     }
-    const combinedReviewerText = [typeof reviewerText === "string" ? reviewerText.trim() : "", imageText].filter(Boolean).join("\\n\\n");
+    const combinedReviewerText = [typeof reviewerText === "string" ? reviewerText.trim() : "", imageText].filter(Boolean).join("\n\n");
     if (combinedReviewerText.length < 80) {
       return res.status(400).json({ error: "Kulang ang nabasang content. Gumamit ng text-based PDF o mas malinaw na pictures." });
     }
