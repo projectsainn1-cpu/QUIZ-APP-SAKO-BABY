@@ -174,7 +174,10 @@ ${reviewerText.slice(0, 8000)}
     }
 
     if (!question || !answer) {
-      throw new Error(`Gemini returned an incomplete question in this batch.`);
+      const missingFields = [!question && "question", !answer && "answer"].filter(Boolean).join(" and ");
+      const error = new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned an incomplete question at position ${index + 1}: missing ${missingFields}.`);
+      error.code = "INCOMPLETE_QUESTION_CONTENT";
+      throw error;
     }
 
     if (generatedType === "Multiple Choice") {
@@ -263,10 +266,13 @@ async function requestWithRetry(options) {
       }
 
       const formatError = /returned (?:Multiple Choice|Identification|True\/False) for question|invalid Multiple Choice question|choices for an Identification question|invalid True\/False question/i.test(error.message || "");
-      if (formatError && options.type !== "Mixed" && formatRetries < maxFormatRetries) {
+      const contentError = error.code === "INCOMPLETE_QUESTION_CONTENT";
+      if ((formatError || contentError) && formatRetries < maxFormatRetries) {
         formatRetries += 1;
-        formatCorrection = `\nIMPORTANT CORRECTION: Your previous response violated the requested format. The exact validation error was: ${error.message}. Regenerate the ENTIRE batch. Every question.type must be exactly "${options.type}" and every question must follow that format's rules. Do not mix formats. Return only the corrected JSON.\n`;
-        console.warn(`${options.provider} (${options.model}) returned an invalid question format; retrying once with explicit correction.`);
+        formatCorrection = contentError
+          ? `\nIMPORTANT CORRECTION: Your previous response contained a question missing its question text or answer. Regenerate the ENTIRE batch. Every question MUST have a non-empty question and answer, and Multiple Choice items must have exactly four choices with answer matching one choice. Requested type: "${options.type}". Generate exactly ${options.batchCount} complete questions. Return only valid JSON.\n`
+          : `\nIMPORTANT CORRECTION: Your previous response violated the requested format. The exact validation error was: ${error.message}. Regenerate the ENTIRE batch. Every question.type must be exactly "${options.type}" and every question must follow that format's rules. Do not mix formats. Return only the corrected JSON.\n`;
+        console.warn(`${options.provider} (${options.model}) returned ${contentError ? "an incomplete question" : "an invalid question format"}; retrying once with explicit correction.`);
         continue;
       }
 
