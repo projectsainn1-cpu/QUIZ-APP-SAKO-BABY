@@ -138,10 +138,16 @@ ${reviewerText.slice(0, 8000)}
   const raw = provider === "groq" ? payload?.choices?.[0]?.message?.content || "" : (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("");
 
   let parsed;
+  const cleanedRaw = raw
+    .replace(/^\s*```(?:json)?\s*/i, "")
+    .replace(/```\s*$/i, "")
+    .trim();
   try {
-    parsed = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
+    parsed = JSON.parse(cleanedRaw);
   } catch {
-    throw new Error(`Gemini returned incomplete or invalid JSON. Please try again.`);
+    const error = new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned incomplete or invalid JSON. Please try again.`);
+    error.code = "INVALID_JSON_RESPONSE";
+    throw error;
   }
 
   // Normalize common JSON wrappers while keeping the question list strict.
@@ -231,10 +237,12 @@ async function requestWithRetry(options) {
         ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions] }
         : batch;
     } catch (error) {
-      if (error.code === "INVALID_QUESTION_LIST" && formatRetries < maxFormatRetries) {
+      if ((error.code === "INVALID_JSON_RESPONSE" || error.code === "INVALID_QUESTION_LIST") && formatRetries < maxFormatRetries) {
         formatRetries += 1;
-        formatCorrection = `\\nIMPORTANT: Your previous response was valid JSON but did not contain a top-level "questions" array. Return exactly this structure: {"title":"...","questions":[...]}. Requested type: ${options.type}. Generate exactly ${options.batchCount} questions and follow every requested type rule. Return JSON only; do not wrap it in another object.\\n`;
-        console.warn(`${options.provider} (${options.model}) returned JSON without a questions array; retrying once with the required response structure.`);
+        formatCorrection = error.code === "INVALID_JSON_RESPONSE"
+          ? `\\nIMPORTANT CORRECTION: Your previous response was not valid, complete JSON. Regenerate the entire batch. Return ONLY one complete JSON object in this exact structure: {"title":"...","questions":[...]}. Do not use markdown fences, commentary, trailing commas, or truncate the output. Requested type: ${options.type}. Generate exactly ${options.batchCount} complete questions and follow every requested type rule.\\n`
+          : `\\nIMPORTANT: Your previous response was valid JSON but did not contain a top-level "questions" array. Return exactly this structure: {"title":"...","questions":[...]}. Requested type: ${options.type}. Generate exactly ${options.batchCount} questions and follow every requested type rule. Return JSON only; do not wrap it in another object.\\n`;
+        console.warn(`${options.provider} (${options.model}) returned ${error.code === "INVALID_JSON_RESPONSE" ? "invalid JSON" : "JSON without a questions array"}; retrying once with the required response structure.`);
         continue;
       }
 
