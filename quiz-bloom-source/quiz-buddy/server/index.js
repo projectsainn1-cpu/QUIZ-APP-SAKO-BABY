@@ -108,7 +108,7 @@ ${reviewerText.slice(0, 8000)}
     ? await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.GROQ_API_KEY}` },
-        body: JSON.stringify({ model, messages: [{ role: "system", content: "You create accurate educational quizzes and return valid JSON only." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: 1400, response_format: { type: "json_object" } })
+        body: JSON.stringify({ model, messages: [{ role: "system", content: "You create accurate educational quizzes and return one complete valid JSON object only. Never truncate the JSON." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: 4096, response_format: { type: "json_object" } })
       })
     : await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: "POST",
@@ -121,6 +121,7 @@ ${reviewerText.slice(0, 8000)}
     const message = payload?.error?.message || `${provider} API request failed.`;
     const error = new Error(message);
     error.status = response.status;
+    if (provider === "groq" && /failed to validate json|failed_generation/i.test(message)) error.code = "PROVIDER_JSON_VALIDATION";
     const retryAfter = response.headers.get("retry-after");
     if (retryAfter) {
       const seconds = Number(retryAfter);
@@ -234,10 +235,12 @@ async function requestWithRetry(options) {
         ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions] }
         : batch;
     } catch (error) {
-      if (error.code === "INVALID_QUESTION_LIST" && formatRetries < maxFormatRetries) {
+      if (["INVALID_JSON_RESPONSE", "INVALID_QUESTION_LIST", "PROVIDER_JSON_VALIDATION"].includes(error.code) && formatRetries < maxFormatRetries) {
         formatRetries += 1;
-        formatCorrection = `\\nIMPORTANT: Your previous response was valid JSON but did not contain a top-level "questions" array. Return exactly this structure: {"title":"...","questions":[...]}. Requested type: ${options.type}. Generate exactly ${options.batchCount} questions and follow every requested type rule. Return JSON only; do not wrap it in another object.\\n`;
-        console.warn(`${options.provider} (${options.model}) returned JSON without a questions array; retrying once with the required response structure.`);
+        formatCorrection = error.code === "INVALID_QUESTION_LIST"
+          ? `\\nIMPORTANT CORRECTION: Your previous response was valid JSON but did not contain a top-level "questions" array. Return exactly this structure: {"title":"...","questions":[...]}. Requested type: ${options.type}. Generate exactly ${options.batchCount} questions and follow every requested type rule. Return JSON only; do not wrap it in another object.\\n`
+          : `\\nIMPORTANT CORRECTION: Your previous response failed JSON validation or was incomplete. Regenerate the entire batch as ONE complete JSON object with top-level "title" and "questions" fields. Use double quotes for all keys and string values; do not include markdown, comments, trailing commas, or text outside the JSON. Requested type: ${options.type}. Generate exactly ${options.batchCount} complete questions and follow every requested type rule.\\n`;
+        console.warn(`${options.provider} (${options.model}) returned ${error.code}; retrying once with a stricter JSON-only correction.`);
         continue;
       }
 
