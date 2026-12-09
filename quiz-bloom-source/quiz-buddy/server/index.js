@@ -442,7 +442,17 @@ app.post("/api/code-quiz/grade", async (req, res) => {
     const { question, expectedAnswer, acceptedAnswers = [], explanation, userAnswer } = req.body || {};
     if (![question, expectedAnswer, userAnswer].every(v => typeof v === "string" && v.trim())) return res.status(400).json({ error: "Missing answer details." });
     if (!Array.isArray(acceptedAnswers) || acceptedAnswers.length > 10 || acceptedAnswers.some(v => typeof v !== "string")) return res.status(400).json({ error: "Invalid accepted answers." });
-    const prompt = "Grade this student's typed IT/programming answer fairly. Question: " + question + "\\nExpected answer: " + expectedAnswer + "\\nAccepted equivalents: " + acceptedAnswers.join(" | ") + "\\nExplanation: " + String(explanation || "") + "\\nStudent answer: " + userAnswer + "\\nJudge meaning and correctness, not exact wording. Return JSON only: {\\"correct\\":true|false,\\"feedback\\":\\"brief reason\\"}. Do not award correct for incomplete or unrelated answers.";
+    const prompt = [
+      "Grade this student's typed IT/programming answer fairly.",
+      "Question: " + question,
+      "Expected answer: " + expectedAnswer,
+      "Accepted equivalents: " + acceptedAnswers.join(" | "),
+      "Explanation: " + String(explanation || ""),
+      "Student answer: " + userAnswer,
+      "Judge meaning and correctness, not exact wording. Return JSON only.",
+      'Use this JSON shape: {"correct":true,"feedback":"brief reason"}.',
+      "Do not award correct for incomplete or unrelated answers."
+    ].join("\n");
     const providers = [];
     if (process.env.GEMINI_API_KEY) providers.push({ provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" });
     if (process.env.GROQ_API_KEY) { const primary = process.env.GROQ_MODEL || "openai/gpt-oss-20b", backup = process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b"; providers.push({ provider: "groq", model: primary }); if (backup !== primary) providers.push({ provider: "groq", model: backup }); }
