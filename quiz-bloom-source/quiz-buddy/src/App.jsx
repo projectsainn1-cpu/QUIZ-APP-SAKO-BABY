@@ -388,8 +388,8 @@ export default function App() {
           {currentQuestion.diagram && <DiagramView diagram={currentQuestion.diagram}/>}
           {currentQuestion.responseMode==="typed" || currentQuestion.type==="Identification" ? <textarea className="answer-input code-answer" value={selected} onChange={e=>setSelected(e.target.value)} disabled={revealed} placeholder={currentQuestion.type==="Code Completion"?"Type the missing/next C code here...":"Type your answer here..."}/> :
             <div className="choices">{(currentQuestion.choices?.length?currentQuestion.choices:["True","False"]).map(choice=><button key={choice} disabled={revealed} className={`choice ${selected===choice?"chosen":""} ${revealed && normalize(choice)===normalize(currentQuestion.answer)?"correct":""} ${revealed && selected===choice && !currentAnswer?.is_correct?"wrong":""}`} onClick={()=>setSelected(choice)}>{choice}</button>)}</div>}
-          {revealed && <div className={`feedback ${currentAnswer?.is_correct?"good":"bad"}`}><strong>{currentAnswer?.is_correct?"Correct! ✨":"Not quite!"}</strong><p>Correct answer: <b>{currentQuestion.answer}</b></p><p>{currentQuestion.explanation}</p></div>}
-          {!revealed ? <button className="primary" disabled={!selected.trim()} onClick={submitAnswer}>Submit answer</button> : <button className="primary" onClick={nextQuestion}>{questionIndex+1===activeQuiz.questions.length?"See results":"Next question →"}</button>}
+          {revealed && <div className={`feedback ${currentAnswer?.is_correct?"good":"bad"}`}><strong>{currentAnswer?.is_correct?"Correct! ✨":"Not quite!"}</strong><p>Correct answer: <b>{currentQuestion.answer}</b></p><p>{currentAnswer?.explanation || currentQuestion.explanation}</p></div>}
+          {!revealed ? <button className="primary" disabled={!selected.trim() || loading} onClick={submitAnswer}>{loading?"Checking answer...":"Submit answer"}</button> : <button className="primary" onClick={nextQuestion}>{questionIndex+1===activeQuiz.questions.length?"See results":"Next question →"}</button>}
         </section>}
 
         {tab==="result" && activeQuiz && <section className="panel result-panel stack">
