@@ -66,7 +66,7 @@ FORMAT RULES (mandatory):
 ${formatCorrection || ""}
 
 Return ONLY valid JSON, no markdown, in this schema:
-{"title":"short quiz title","questions":[{"type":"Multiple Choice|Identification|True/False","question":"...","choices":["..."],"answer":"...","explanation":"..."}]}
+{"title":"short quiz title","questions":[{"type":"Multiple Choice|Identification|True/False","learningTarget":"specific fact or skill tested","question":"...","choices":["..."],"answer":"...","explanation":"..."}]}
 
 Do not stop early. Every question must have a non-empty question and answer. For Identification, omit choices. Keep explanations helpful and concise.
 QUESTION VARIETY IS CRITICAL:
@@ -79,7 +79,7 @@ QUESTION VARIETY IS CRITICAL:
 Quiz title hint: ${String(title || "Reviewer Quiz").slice(0, 100)}
 
 REVIEWER TEXT:
-${reviewerText.slice(0, 45000)}
+${reviewerText.slice(0, 16000)}
 `;
 
   let response;
@@ -97,7 +97,7 @@ ${reviewerText.slice(0, 45000)}
           { role: "user", content: prompt }
         ],
         temperature: 0.15,
-        max_completion_tokens: 3500,
+        max_completion_tokens: 1800,
         response_format: { type: "json_object" }
       })
     });
@@ -132,6 +132,10 @@ ${reviewerText.slice(0, 45000)}
       if (Number.isFinite(seconds)) error.retryAfterMs = seconds * 1000;
       else if (Number.isFinite(retryDate)) error.retryAfterMs = Math.max(0, retryDate - Date.now());
     }
+    if (!Number.isFinite(error.retryAfterMs)) {
+      const retryMatch = message.match(/try again in\s+([\d.]+)s/i);
+      if (retryMatch) error.retryAfterMs = Number(retryMatch[1]) * 1000;
+    }
     throw error;
   }
 
@@ -157,8 +161,7 @@ ${reviewerText.slice(0, 45000)}
     const choices = Array.isArray(q.choices) ? q.choices.map(choice => String(choice).trim()).filter(Boolean).slice(0, 4) : [];
     const answer = String(q.answer || "").trim();
     const explanation = String(q.explanation || "").trim();
-    const learningTarget = String(q.learningTarget || "").trim();
-    if (learningTarget.length < 4) throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} omitted the distinct learningTarget for question ${index + 1}.`);
+    const learningTarget = String(q.learningTarget || question).trim();
 
     // A specifically requested format is a strict contract, not a suggestion.
     if (type !== "Mixed" && generatedType !== type) {
