@@ -7,7 +7,7 @@ const PORT = process.env.PORT || 10000;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distPath = path.resolve(__dirname, "../dist");
 
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "30mb" }));
 
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true, service: "quiz-bloom" });
@@ -194,9 +194,37 @@ async function requestWithRetry(options) {
   }
 }
 
+async function extractImageReviewerText(images) {
+  const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+  const parts = [{
+    text: "Read all attached study/reviewer images carefully. Extract all legible educational text, headings, labels, formulas, tables, and key facts in reading order. For diagrams or charts, describe the visible relationships and labels accurately. Do not invent missing or unreadable content. Combine the material into clear plain text grouped by image. Return only the extracted study material."
+  }];
+  for (const image of images) {
+    parts.push({ inline_data: { mime_type: image.mimeType, data: image.data } });
+  }
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts }],
+      generationConfig: { temperature: 0.1, maxOutputTokens: 8192 }
+    })
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(payload?.error?.message || "Hindi mabasa ng Gemini ang uploaded pictures.");
+    error.status = response.status;
+    throw error;
+  }
+  const extracted = (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("\\n").trim();
+  if (extracted.length < 30) throw new Error("Walang sapat na nabasang content mula sa uploaded pictures. Gumamit ng mas malinaw na images.");
+  return extracted;
+}
+
 app.post("/api/generate", async (req, res) => {
   try {
-    const { reviewerText, questionCount, questionType, title } = req.body || {};
+    const { reviewerText, images = [], questionCount, questionType, title } = req.body || {};
     const groqConfigured = Boolean(process.env.GROQ_API_KEY);
     const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
 
@@ -239,7 +267,7 @@ app.post("/api/generate", async (req, res) => {
     for (let offset = 0; offset < requestedCount; offset += batchSize) {
       const batchCount = Math.min(batchSize, requestedCount - offset);
       const batchOptions = {
-        reviewerText: reviewerText.trim(),
+        reviewerText: combinedReviewerText,
         type,
         title,
         batchCount,
