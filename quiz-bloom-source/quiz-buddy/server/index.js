@@ -30,11 +30,7 @@ app.get("/api/ai-status", (_req, res) => {
       configuredCount: geminiKeys.filter(key => key.configured).length,
       note: "Additional key slots are reported for configuration visibility only. They are not automatically rotated to bypass provider quotas or rate limits."
     },
-    groq: {
-      configured: Boolean(process.env.GROQ_API_KEY),
-      model: process.env.GROQ_MODEL || "openai/gpt-oss-20b",
-      backupModel: process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b"
-    }
+    provider: "gemini"
   });
 });
 
@@ -108,43 +104,22 @@ REVIEWER TEXT:
 ${reviewerText.slice(0, 8000)}
 `;
 
-  let response;
-  if (provider === "groq") {
-    response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${process.env.GROQ_API_KEY}`
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: "You create accurate educational quizzes and return valid JSON only." },
-          { role: "user", content: prompt }
-        ],
-        temperature: 0.15,
-        max_completion_tokens: 1400,
-        response_format: { type: "json_object" }
-      })
-    });
-  } else {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": process.env.GEMINI_API_KEY
-      },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.35,
-          maxOutputTokens: 4096,
-          responseMimeType: "application/json"
-        }
-      })
-    });
-  }
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": process.env.GEMINI_API_KEY
+    },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.35,
+        maxOutputTokens: 4096,
+        responseMimeType: "application/json"
+      }
+    })
+  });
 
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -165,19 +140,17 @@ ${reviewerText.slice(0, 8000)}
     throw error;
   }
 
-  const raw = provider === "groq"
-    ? payload?.choices?.[0]?.message?.content || ""
-    : (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("");
+  const raw = (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("");
 
   let parsed;
   try {
     parsed = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
   } catch {
-    throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned incomplete or invalid JSON. Please try again.`);
+    throw new Error(`${Gemini} returned incomplete or invalid JSON. Please try again.`);
   }
 
   if (!Array.isArray(parsed.questions)) {
-    throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} did not return a valid questions list.`);
+    throw new Error(`${Gemini} did not return a valid questions list.`);
   }
 
   const supportedTypes = ["Multiple Choice", "Identification", "True/False"];
@@ -191,25 +164,25 @@ ${reviewerText.slice(0, 8000)}
 
     // A specifically requested format is a strict contract, not a suggestion.
     if (type !== "Mixed" && generatedType !== type) {
-      throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned ${generatedType} for question ${index + 1}; requested format was ${type}.`);
+      throw new Error(`${Gemini} returned ${generatedType} for question ${index + 1}; requested format was ${type}.`);
     }
 
     if (!question || !answer) {
-      throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned an incomplete question in this batch.`);
+      throw new Error(`${Gemini} returned an incomplete question in this batch.`);
     }
 
     if (generatedType === "Multiple Choice") {
       if (choices.length !== 4 || !choices.includes(answer)) {
-        throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned an invalid Multiple Choice question. Each one must have exactly 4 choices and the answer must match one choice.`);
+        throw new Error(`${Gemini} returned an invalid Multiple Choice question. Each one must have exactly 4 choices and the answer must match one choice.`);
       }
     } else if (generatedType === "Identification") {
       if (choices.length > 0) {
-        throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned choices for an Identification question.`);
+        throw new Error(`${Gemini} returned choices for an Identification question.`);
       }
     } else if (generatedType === "True/False") {
       const normalizedChoices = choices.map(choice => choice.toLowerCase());
       if (choices.length !== 2 || normalizedChoices[0] !== "true" || normalizedChoices[1] !== "false" || !["true", "false"].includes(answer.toLowerCase())) {
-        throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned an invalid True/False question.`);
+        throw new Error(`${Gemini} returned an invalid True/False question.`);
       }
     }
 
@@ -219,7 +192,7 @@ ${reviewerText.slice(0, 8000)}
   assertQuestionVariety(questions.map(q => ({ question: q.learningTarget + " " + q.question + " " + q.answer })), previousQuestions);
 
   if (questions.length !== batchCount) {
-    throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
+    throw new Error(`${Gemini} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
   }
 
   return {
@@ -296,24 +269,12 @@ async function extractImageReviewerText(images) {
 app.post("/api/generate", async (req, res) => {
   try {
     const { reviewerText, images = [], questionCount, questionType, title } = req.body || {};
-    const groqConfigured = Boolean(process.env.GROQ_API_KEY);
     const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
+    const providerConfig = { provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" };
 
-    const providers = [];
-    if (geminiConfigured) {
-      providers.push({ provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" });
-    }
-    if (groqConfigured) {
-      providers.push({ provider: "groq", model: process.env.GROQ_MODEL || "openai/gpt-oss-20b" });
-      const backupGroqModel = process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b";
-      if (backupGroqModel !== providers[providers.length - 1].model) {
-        providers.push({ provider: "groq", model: backupGroqModel });
-      }
-    }
-
-    if (providers.length === 0) {
+    if (!geminiConfigured) {
       return res.status(503).json({
-        error: "Walang naka-configure na AI API key. Mag-set ng GROQ_API_KEY o GEMINI_API_KEY sa Render environment variables."
+        error: "Walang naka-configure na Gemini API key. Mag-set ng GEMINI_API_KEY sa Render environment variables."
       });
     }
 
@@ -323,7 +284,7 @@ app.post("/api/generate", async (req, res) => {
     let imageText = "";
     if (images.length > 0) {
       if (!geminiConfigured) {
-        return res.status(503).json({ error: "Kailangan ng GEMINI_API_KEY sa Render para mabasa ang pictures. Panatilihin ang GROQ_API_KEY bilang quiz-generation fallback." });
+        return res.status(503).json({ error: "Kailangan ng GEMINI_API_KEY sa Render para mabasa ang pictures." });
       }
       const allowedMimeTypes = ["image/jpeg", "image/png", "image/webp"];
       let totalImageBytes = 0;
@@ -357,7 +318,6 @@ app.post("/api/generate", async (req, res) => {
     const batchSize = 5;
     const allQuestions = [];
     let quizTitle = String(title || "New Quiz");
-    let activeProviderIndex = 0;
 
     for (let offset = 0; offset < requestedCount; offset += batchSize) {
       const batchCount = Math.min(batchSize, requestedCount - offset);
@@ -369,28 +329,7 @@ app.post("/api/generate", async (req, res) => {
         previousQuestions: allQuestions.map(q => q.question)
       };
 
-      let batch;
-      const failures = [];
-      let succeeded = false;
-
-      for (let providerIndex = activeProviderIndex; providerIndex < providers.length; providerIndex++) {
-        const providerConfig = providers[providerIndex];
-        try {
-          batch = await requestWithRetry({ ...batchOptions, ...providerConfig });
-          activeProviderIndex = providerIndex;
-          succeeded = true;
-          break;
-        } catch (error) {
-          failures.push(`${providerConfig.provider} (${providerConfig.model}): ${error.message}`);
-          console.warn("AI provider failed; trying next configured provider:", failures[failures.length - 1]);
-        }
-      }
-
-      if (!succeeded) {
-        const error = new Error(`Hindi available ang AI providers ngayon. ${failures.join(" | ")}`);
-        error.status = 503;
-        throw error;
-      }
+      const batch = await requestWithRetry({ ...batchOptions, ...providerConfig });
 
       if (offset === 0) quizTitle = batch.title;
       allQuestions.push(...batch.questions);
@@ -457,12 +396,10 @@ function getCodeQuizSourceExcerpt(source, maxChars = 9000) {
 }
 
 async function callCodeQuizProvider(cfg, prompt) {
-  let response;
-  if (cfg.provider === "groq") response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.GROQ_API_KEY }, body: JSON.stringify({ model: cfg.model, messages: [{ role: "system", content: "Return accurate educational quiz JSON only." }, { role: "user", content: prompt }], temperature: 0.35, max_completion_tokens: 2200, response_format: { type: "json_object" } }) });
-  else response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(cfg.model) + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.15, maxOutputTokens: 6000, responseMimeType: "application/json" } }) });
+  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(cfg.model) + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.15, maxOutputTokens: 6000, responseMimeType: "application/json" } }) });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) { const error = new Error(payload?.error?.message || cfg.provider + " API error " + response.status); error.status = response.status; throw error; }
-  const raw = cfg.provider === "groq" ? payload?.choices?.[0]?.message?.content || "" : (payload?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
+  const raw = (payload?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
   return JSON.parse(raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
 }
 app.post("/api/code-quiz/generate", async (req, res) => {
@@ -487,10 +424,8 @@ app.post("/api/code-quiz/generate", async (req, res) => {
     const count = Number(questionCount);
     if (!Number.isInteger(count) || count < 1 || count > 50) return res.status(400).json({ error: "Pumili ng 1 hanggang 50 questions." });
     if (!["Both", "Multiple Choice", "Type answer"].includes(answerMode)) return res.status(400).json({ error: "Invalid answer mode." });
-    const providers = [];
-    if (process.env.GEMINI_API_KEY) providers.push({ provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" });
-    if (process.env.GROQ_API_KEY) { const primary = process.env.GROQ_MODEL || "openai/gpt-oss-20b", backup = process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b"; providers.push({ provider: "groq", model: primary }); if (backup !== primary) providers.push({ provider: "groq", model: backup }); }
-    if (!providers.length) return res.status(503).json({ error: "Configure GEMINI_API_KEY or GROQ_API_KEY in Render." });
+    if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: "Configure GEMINI_API_KEY in Render." });
+    const providerConfig = { provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" };
     const questions = [], seen = new Set();
     let quizTitle = String(title || "IT Code Quiz").slice(0, 100), activeProvider = 0;
     const mcqTotal = answerMode === "Both" ? Math.ceil(count / 2) : answerMode === "Multiple Choice" ? count : 0;
@@ -502,29 +437,25 @@ app.post("/api/code-quiz/generate", async (req, res) => {
       const prompt = ["Create exactly " + batchCount + " IT questions from the supplied source excerpts. Use ONLY source-supported material; do not invent unrelated topics.", "Create exactly " + mcqBatch + " MCQ questions (responseMode mcq) and " + typedBatch + " typed questions (responseMode typed).", "MCQ must have exactly four distinct choices and answer must exactly match one. Typed questions omit choices.", "Use Code Understanding, Code Completion, Code Analysis, Concept/Definition, Tree/Graph, or CER only when supported by source.", "For relevant code include codeSnippet. For Tree/Graph include diagram {kind:'tree'|'graph',nodes:[{id,label,x,y}],edges:[{from,to}]}, x 35-485, y 35-225.", "Return JSON only: {title,questions:[{type,responseMode,learningTarget,question,choices,answer,acceptedAnswers,codeSnippet,diagram,explanation}]}. Every learningTarget must identify a distinct source fact/concept/skill, not merely reword another target.", "Do not repeat, paraphrase, reverse, or lightly modify these earlier questions or their answers. Each new question must test a different learning target: " + previousQuestions.join(" | "),
         "QUESTION DIVERSITY: Cover distinct facts, concepts, examples, and reasoning skills across the source. Do not ask the same fact with synonyms, changed numbers/names, reversed wording, or a different answer mode. Avoid repeatedly asking for definitions; vary purpose, comparison, application, sequence, cause/effect, and interpretation only when supported by the source.", "SOURCE EXCERPTS (representative sections from across the uploaded material):\n" + sourceExcerpt].join("\n");
       let accepted = null;
-      const failures = [];
-      for (let pi = activeProvider; pi < providers.length && !accepted; pi++) {
-        const cfg = providers[pi];
-        let lastValidationError = "";
-        for (let attempt = 0; attempt < 2 && !accepted; attempt++) {
-          try {
-            const retryInstruction = attempt ? "\nThe previous response was rejected for this reason: " + lastValidationError + ". Regenerate the entire batch with different, non-duplicate questions and obey every format rule. Return JSON only." : "";
-            const parsed = await callCodeQuizProvider(cfg, prompt + retryInstruction);
-            if (!Array.isArray(parsed?.questions) || parsed.questions.length !== batchCount) throw new Error("Incomplete question batch.");
-            const batch = parsed.questions.map(q => validateCodeQuestion(q, answerMode));
-            const keys = batch.map(q => q.question.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
-            if (new Set(keys).size !== keys.length || keys.some(k => seen.has(k))) throw new Error("Duplicate question detected.");
-            assertQuestionVariety(batch.map(q => ({ question: q.learningTarget + " " + q.question + " " + q.answer })), questions.map(q => q.learningTarget + " " + q.question + " " + q.answer));
-            if (batch.filter(q => q.responseMode === "mcq").length !== mcqBatch || batch.filter(q => q.responseMode === "typed").length !== typedBatch) throw new Error("Answer mode balance mismatch.");
-            accepted = { title: parsed.title, questions: batch }; activeProvider = pi;
-          } catch (error) {
-            lastValidationError = error.message || "Invalid response";
-            failures.push(cfg.provider + " (" + cfg.model + "): " + error.message);
-            if (attempt === 0 && [429, 500, 502, 503, 504].includes(error.status)) await sleep(2500);
-          }
+      let lastValidationError = "";
+      for (let attempt = 0; attempt < 2 && !accepted; attempt++) {
+        try {
+          const retryInstruction = attempt ? "\nThe previous response was rejected for this reason: " + lastValidationError + ". Regenerate the entire batch with different, non-duplicate questions and obey every format rule. Return JSON only." : "";
+          const parsed = await callCodeQuizProvider(providerConfig, prompt + retryInstruction);
+          if (!Array.isArray(parsed?.questions) || parsed.questions.length !== batchCount) throw new Error("Incomplete question batch.");
+          const batch = parsed.questions.map(q => validateCodeQuestion(q, answerMode));
+          const keys = batch.map(q => q.question.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
+          if (new Set(keys).size !== keys.length || keys.some(k => seen.has(k))) throw new Error("Duplicate question detected.");
+          assertQuestionVariety(batch.map(q => ({ question: q.learningTarget + " " + q.question + " " + q.answer })), questions.map(q => q.learningTarget + " " + q.question + " " + q.answer));
+          if (batch.filter(q => q.responseMode === "mcq").length !== mcqBatch || batch.filter(q => q.responseMode === "typed").length !== typedBatch) throw new Error("Answer mode balance mismatch.");
+          accepted = { title: parsed.title, questions: batch };
+        } catch (error) {
+          lastValidationError = error.message || "Invalid response";
+          if (attempt === 0 && [500, 502, 503, 504].includes(error.status)) await sleep(2500);
+          else if (error.status === 429) throw error;
         }
       }
-      if (!accepted) return res.status(503).json({ error: "Hindi makabuo ng valid Code Quiz batch. " + failures.join(" | ") });
+      if (!accepted) return res.status(503).json({ error: "Hindi makabuo ng valid Code Quiz batch. " + lastValidationError });
       if (offset === 0) quizTitle = String(accepted.title || quizTitle).slice(0, 100);
       for (const q of accepted.questions) { seen.add(q.question.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()); questions.push(q); }
     }
@@ -548,12 +479,13 @@ app.post("/api/code-quiz/grade", async (req, res) => {
       'Use this JSON shape: {"correct":true,"feedback":"brief reason"}.',
       "Do not award correct for incomplete or unrelated answers."
     ].join("\n");
-    const providers = [];
-    if (process.env.GEMINI_API_KEY) providers.push({ provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" });
-    if (process.env.GROQ_API_KEY) { const primary = process.env.GROQ_MODEL || "openai/gpt-oss-20b", backup = process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b"; providers.push({ provider: "groq", model: primary }); if (backup !== primary) providers.push({ provider: "groq", model: backup }); }
-    for (const cfg of providers) {
-      try { const parsed = await callCodeQuizProvider(cfg, prompt); if (typeof parsed.correct !== "boolean") throw new Error("Invalid grading response."); return res.json({ isCorrect: parsed.correct, feedback: String(parsed.feedback || "").slice(0, 1000) }); }
-      catch (error) { console.warn("Typed answer grader failed:", cfg.provider, cfg.model, error.message); }
+    if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: "Configure GEMINI_API_KEY in Render." });
+    try {
+      const parsed = await callCodeQuizProvider({ provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" }, prompt);
+      if (typeof parsed.correct !== "boolean") throw new Error("Invalid grading response.");
+      return res.json({ isCorrect: parsed.correct, feedback: String(parsed.feedback || "").slice(0, 1000) });
+    } catch (error) {
+      console.warn("Typed answer grader failed:", error.message);
     }
     return res.status(503).json({ error: "Hindi available ang AI grader ngayon. Subukan ulit." });
   } catch (error) { console.error("Code Quiz grading error:", error); res.status(500).json({ error: "Hindi ma-check ang typed answer." }); }
