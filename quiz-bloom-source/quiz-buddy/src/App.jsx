@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase, isSupabaseConfigured } from "./lib/supabase";
 import { cacheQuiz, getCachedQuizzes, removeCachedQuiz, saveLocalAttempt, getPendingAttempts, markAttemptSynced, getLocalAttempts } from "./lib/localdb";
 import { extractPdfText } from "./lib/pdf";
@@ -34,6 +34,7 @@ export default function App() {
   const [answers, setAnswers] = useState([]);
   const [finished, setFinished] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
+  const cloudRefreshStarted = useRef(false);
 
   useEffect(() => {
     const on = () => {
@@ -64,9 +65,11 @@ export default function App() {
     if (session?.user) refreshCloud();
   }, [session]);
 
-  async function loadLocal() {
+  async function loadLocal({ force = false } = {}) {
     try {
       const [localQuizzes, localAttempts] = await Promise.all([getCachedQuizzes(), getLocalAttempts()]);
+      // A late offline-cache read must not replace the newer Supabase library.
+      if (!force && cloudRefreshStarted.current && session?.user) return;
       setQuizzes(localQuizzes.sort((a,b) => new Date(b.created_at || 0)-new Date(a.created_at || 0)));
       setAttempts(localAttempts.sort((a,b) => new Date(b.completed_at)-new Date(a.completed_at)));
     } catch (e) { console.error(e); }
@@ -74,20 +77,31 @@ export default function App() {
 
   async function refreshCloud() {
     if (!supabase || !session?.user) return;
-    try {
-      const [{ data: qs, error: qe }, { data: ats, error: ae }] = await Promise.all([
-        supabase.from("quizzes").select("*").order("created_at", { ascending: false }),
-        supabase.from("attempts").select("*").order("completed_at", { ascending: false })
-      ]);
-      if (qe) throw qe; if (ae) throw ae;
-      for (const q of qs || []) await cacheQuiz(q);
-      setQuizzes(qs || []);
-      setAttempts(ats || []);
-      await syncPending();
-    } catch (e) {
-      console.warn("Cloud refresh unavailable; using offline data", e);
-      await loadLocal();
+    cloudRefreshStarted.current = true;
+    const userId = session.user.id;
+    const [quizResult, attemptResult] = await Promise.all([
+      supabase.from("quizzes").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
+      supabase.from("attempts").select("*").eq("user_id", userId).order("completed_at", { ascending: false })
+    ]);
+
+    if (quizResult.error) {
+      console.warn("Cloud quiz library unavailable; using cached quizzes", quizResult.error);
+      await loadLocal({ force: true });
+    } else {
+      const cloudQuizzes = quizResult.data || [];
+      for (const quiz of cloudQuizzes) await cacheQuiz(quiz);
+      setQuizzes(cloudQuizzes);
     }
+
+    if (attemptResult.error) {
+      console.warn("Cloud attempts unavailable; using local attempts", attemptResult.error);
+      const localAttempts = await getLocalAttempts();
+      setAttempts(localAttempts.sort((a,b) => new Date(b.completed_at)-new Date(a.completed_at)));
+    } else {
+      setAttempts(attemptResult.data || []);
+    }
+
+    await syncPending();
   }
 
   async function syncPending() {
