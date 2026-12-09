@@ -15,6 +15,31 @@ app.get("/api/health", (_req, res) => {
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
+function questionTokens(value) {
+  const stopWords = new Set(["what","which","when","where","who","why","how","does","do","did","is","are","was","were","the","a","an","of","to","in","on","for","and","or","from","with","about","according","following","following"]);
+  return new Set(String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").split(/\\s+/).filter(word => word.length > 2 && !stopWords.has(word)));
+}
+
+function areQuestionsTooSimilar(left, right) {
+  const a = questionTokens(left), b = questionTokens(right);
+  if (!a.size || !b.size) return false;
+  let overlap = 0;
+  for (const word of a) if (b.has(word)) overlap++;
+  const similarity = overlap / (a.size + b.size - overlap);
+  const containment = overlap / Math.min(a.size, b.size);
+  return similarity >= 0.52 || (containment >= 0.78 && overlap >= 4);
+}
+
+function assertQuestionVariety(questions, previousQuestions = []) {
+  const accepted = [...previousQuestions];
+  for (const item of questions) {
+    const duplicate = accepted.find(previous => areQuestionsTooSimilar(item.question, previous));
+    if (duplicate) throw new Error("Repeated or rephrased question detected. Each question must test a different fact, concept, skill, or reasoning task.");
+    accepted.push(item.question);
+  }
+}
+
+
 function getRetryDelayMs(error, attempt) {
   if (Number.isFinite(error.retryAfterMs)) {
     return Math.min(Math.max(error.retryAfterMs, 1000), 20000);
@@ -43,7 +68,13 @@ ${formatCorrection || ""}
 Return ONLY valid JSON, no markdown, in this schema:
 {"title":"short quiz title","questions":[{"type":"Multiple Choice|Identification|True/False","question":"...","choices":["..."],"answer":"...","explanation":"..."}]}
 
-Do not stop early. Every question must have a non-empty question and answer. For Identification, omit choices. Keep explanations helpful and concise. Avoid duplicates.
+Do not stop early. Every question must have a non-empty question and answer. For Identification, omit choices. Keep explanations helpful and concise.
+QUESTION VARIETY IS CRITICAL:
+- Every question must test a DIFFERENT learning target, fact, concept, example, or reasoning skill from every other question.
+- Do not ask the same fact in a different sentence, swap names/numbers, reverse the wording, or turn an MCQ into Identification/True-False to disguise a repeat.
+- Vary the cognitive task: definition, purpose, comparison, cause/effect, sequence, application to a new example, interpretation, or consequence, but only when the source supports it.
+- Cover different sections and details of the reviewer instead of repeatedly testing its most obvious points.
+- If the source does not support enough distinct questions, do not pad with reworded questions; return fewer and let validation reject the batch.
 
 Quiz title hint: ${String(title || "Reviewer Quiz").slice(0, 100)}
 
@@ -426,7 +457,8 @@ app.post("/api/code-quiz/generate", async (req, res) => {
       const mcqBatch = Math.max(0, Math.min(batchCount, mcqTotal - mcqDone)), typedBatch = batchCount - mcqBatch;
       const previousQuestions = questions.slice(-12).map(q => q.question.slice(0, 140));
       const sourceExcerpt = getCodeQuizSourceExcerpt(source);
-      const prompt = ["Create exactly " + batchCount + " IT questions from the supplied source excerpts. Use ONLY source-supported material; do not invent unrelated topics.", "Create exactly " + mcqBatch + " MCQ questions (responseMode mcq) and " + typedBatch + " typed questions (responseMode typed).", "MCQ must have exactly four distinct choices and answer must exactly match one. Typed questions omit choices.", "Use Code Understanding, Code Completion, Code Analysis, Concept/Definition, Tree/Graph, or CER only when supported by source.", "For relevant code include codeSnippet. For Tree/Graph include diagram {kind:'tree'|'graph',nodes:[{id,label,x,y}],edges:[{from,to}]}, x 35-485, y 35-225.", "Return JSON only: {title,questions:[{type,responseMode,question,choices,answer,acceptedAnswers,codeSnippet,diagram,explanation}]}", "Do not repeat or paraphrase these earlier questions: " + previousQuestions.join(" | "), "SOURCE EXCERPTS (representative sections from across the uploaded material):\n" + sourceExcerpt].join("\n");
+      const prompt = ["Create exactly " + batchCount + " IT questions from the supplied source excerpts. Use ONLY source-supported material; do not invent unrelated topics.", "Create exactly " + mcqBatch + " MCQ questions (responseMode mcq) and " + typedBatch + " typed questions (responseMode typed).", "MCQ must have exactly four distinct choices and answer must exactly match one. Typed questions omit choices.", "Use Code Understanding, Code Completion, Code Analysis, Concept/Definition, Tree/Graph, or CER only when supported by source.", "For relevant code include codeSnippet. For Tree/Graph include diagram {kind:'tree'|'graph',nodes:[{id,label,x,y}],edges:[{from,to}]}, x 35-485, y 35-225.", "Return JSON only: {title,questions:[{type,responseMode,question,choices,answer,acceptedAnswers,codeSnippet,diagram,explanation}]}", "Do not repeat, paraphrase, reverse, or lightly modify these earlier questions. Each new question must test a different learning target: " + previousQuestions.join(" | "),
+        "QUESTION DIVERSITY: Cover distinct facts, concepts, examples, and reasoning skills across the source. Do not ask the same fact with synonyms, changed numbers/names, reversed wording, or a different answer mode. Avoid repeatedly asking for definitions; vary purpose, comparison, application, sequence, cause/effect, and interpretation only when supported by the source.", "SOURCE EXCERPTS (representative sections from across the uploaded material):\n" + sourceExcerpt].join("\n");
       let accepted = null;
       const failures = [];
       for (let pi = activeProvider; pi < providers.length && !accepted; pi++) {
