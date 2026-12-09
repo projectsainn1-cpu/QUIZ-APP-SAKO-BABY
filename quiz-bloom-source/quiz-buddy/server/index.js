@@ -207,6 +207,7 @@ async function requestWithRetry(options) {
   let transientRetries = 0;
   let formatRetries = 0;
   let formatCorrection = "";
+  let fallbackAttempted = false;
 
   while (true) {
     try {
@@ -229,7 +230,19 @@ async function requestWithRetry(options) {
       }
 
       const retryable = [408, 429, 500, 502, 503, 504].includes(error.status);
-      if (!retryable || transientRetries >= maxTransientRetries) throw error;
+      if (!retryable || transientRetries >= maxTransientRetries) {
+        // Only fail over to another Gemini model after repeated 503 service-unavailable
+        // responses. Never use model failover to bypass 429 quota/rate-limit errors.
+        const fallbackModel = options.fallbackModel || "gemini-3.8-flash";
+        if (error.status === 503 && !fallbackAttempted && fallbackModel && fallbackModel !== options.model) {
+          console.warn(`gemini (${options.model}) remained unavailable after retries; trying fallback model ${fallbackModel}.`);
+          options = { ...options, model: fallbackModel };
+          fallbackAttempted = true;
+          transientRetries = 0;
+          continue;
+        }
+        throw error;
+      }
       const delayMs = getRetryDelayMs(error, transientRetries);
       transientRetries += 1;
       console.warn(`${options.provider} (${options.model}) returned ${error.status}; retrying in ${delayMs}ms.`);
@@ -270,7 +283,11 @@ app.post("/api/generate", async (req, res) => {
   try {
     const { reviewerText, images = [], questionCount, questionType, title } = req.body || {};
     const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
-    const providerConfig = { provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" };
+    const providerConfig = {
+      provider: "gemini",
+      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+      fallbackModel: process.env.GEMINI_FALLBACK_MODEL || "gemini-3.8-flash"
+    };
 
     if (!geminiConfigured) {
       return res.status(503).json({
