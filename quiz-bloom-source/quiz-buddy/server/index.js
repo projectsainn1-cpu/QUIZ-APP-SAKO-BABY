@@ -7,7 +7,7 @@ const PORT = process.env.PORT || 10000;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distPath = path.resolve(__dirname, "../dist");
 
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "30mb" }));
 
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true, service: "quiz-bloom" });
@@ -194,9 +194,37 @@ async function requestWithRetry(options) {
   }
 }
 
+async function extractImageReviewerText(images) {
+  const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+  const parts = [{
+    text: "Read all attached study/reviewer images carefully. Extract all legible educational text, headings, labels, formulas, tables, and key facts in reading order. For diagrams or charts, describe the visible relationships and labels accurately. Do not invent missing or unreadable content. Combine the material into clear plain text grouped by image. Return only the extracted study material."
+  }];
+  for (const image of images) {
+    parts.push({ inline_data: { mime_type: image.mimeType, data: image.data } });
+  }
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts }],
+      generationConfig: { temperature: 0.1, maxOutputTokens: 8192 }
+    })
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(payload?.error?.message || "Hindi mabasa ng Gemini ang uploaded pictures.");
+    error.status = response.status;
+    throw error;
+  }
+  const extracted = (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("\n").trim();
+  if (extracted.length < 30) throw new Error("Walang sapat na nabasang content mula sa uploaded pictures. Gumamit ng mas malinaw na images.");
+  return extracted;
+}
+
 app.post("/api/generate", async (req, res) => {
   try {
-    const { reviewerText, questionCount, questionType, title } = req.body || {};
+    const { reviewerText, images = [], questionCount, questionType, title } = req.body || {};
     const groqConfigured = Boolean(process.env.GROQ_API_KEY);
     const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
 
@@ -218,10 +246,34 @@ app.post("/api/generate", async (req, res) => {
       });
     }
 
-    if (typeof reviewerText !== "string" || reviewerText.trim().length < 80) {
-      return res.status(400).json({
-        error: "Kulang ang nabasang text sa PDF. Siguraduhing text-based PDF ito."
-      });
+    if (!Array.isArray(images) || images.length > 10) {
+      return res.status(400).json({ error: "Maximum na 10 pictures lang ang puwedeng i-upload." });
+    }
+    let imageText = "";
+    if (images.length > 0) {
+      if (!geminiConfigured) {
+        return res.status(503).json({ error: "Kailangan ng GEMINI_API_KEY sa Render para mabasa ang pictures. Panatilihin ang GROQ_API_KEY bilang quiz-generation fallback." });
+      }
+      const allowedMimeTypes = ["image/jpeg", "image/png", "image/webp"];
+      let totalImageBytes = 0;
+      for (const image of images) {
+        if (!image || !allowedMimeTypes.includes(image.mimeType) || typeof image.data !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) {
+          return res.status(400).json({ error: "JPG, PNG, at WEBP pictures lang ang supported." });
+        }
+        const imageBytes = Math.floor(image.data.length * 3 / 4);
+        if (imageBytes > 5 * 1024 * 1024) {
+          return res.status(400).json({ error: "Maximum na 5 MB bawat picture." });
+        }
+        totalImageBytes += imageBytes;
+      }
+      if (totalImageBytes > 20 * 1024 * 1024) {
+        return res.status(400).json({ error: "Maximum combined size ng pictures ay 20 MB." });
+      }
+      imageText = await extractImageReviewerText(images);
+    }
+    const combinedReviewerText = [typeof reviewerText === "string" ? reviewerText.trim() : "", imageText].filter(Boolean).join("\n\n");
+    if (combinedReviewerText.length < 80) {
+      return res.status(400).json({ error: "Kulang ang nabasang content. Gumamit ng text-based PDF o mas malinaw na pictures." });
     }
 
     const requestedCount = Number(questionCount);
@@ -239,7 +291,7 @@ app.post("/api/generate", async (req, res) => {
     for (let offset = 0; offset < requestedCount; offset += batchSize) {
       const batchCount = Math.min(batchSize, requestedCount - offset);
       const batchOptions = {
-        reviewerText: reviewerText.trim(),
+        reviewerText: combinedReviewerText,
         type,
         title,
         batchCount,
