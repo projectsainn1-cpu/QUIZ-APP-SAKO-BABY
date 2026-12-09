@@ -133,7 +133,7 @@ ${reviewerText.slice(0, 16000)}
       else if (Number.isFinite(retryDate)) error.retryAfterMs = Math.max(0, retryDate - Date.now());
     }
     if (!Number.isFinite(error.retryAfterMs)) {
-      const retryMatch = message.match(/try again in\\s+([\\d.]+)s/i);
+      const retryMatch = message.match(/try again in\s+([\d.]+)s/i);
       if (retryMatch) error.retryAfterMs = Number(retryMatch[1]) * 1000;
     }
     throw error;
