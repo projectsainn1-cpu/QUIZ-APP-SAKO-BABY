@@ -13,6 +13,31 @@ app.get("/api/health", (_req, res) => {
   res.json({ ok: true, service: "quiz-bloom" });
 });
 
+app.get("/api/ai-status", (_req, res) => {
+  const geminiKeys = Array.from({ length: 7 }, (_, index) => {
+    const name = index === 0 ? "GEMINI_API_KEY" : `GEMINI_API_KEY_${index + 1}`;
+    return {
+      slot: index + 1,
+      name,
+      configured: Boolean(process.env[name]),
+      role: index === 0 ? "primary" : "backup-configured-only"
+    };
+  });
+  res.json({
+    gemini: {
+      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+      keys: geminiKeys,
+      configuredCount: geminiKeys.filter(key => key.configured).length,
+      note: "Additional key slots are reported for configuration visibility only. They are not automatically rotated to bypass provider quotas or rate limits."
+    },
+    groq: {
+      configured: Boolean(process.env.GROQ_API_KEY),
+      model: process.env.GROQ_MODEL || "openai/gpt-oss-20b",
+      backupModel: process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b"
+    }
+  });
+});
+
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 function questionTokens(value) {
