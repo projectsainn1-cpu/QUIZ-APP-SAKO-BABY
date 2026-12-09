@@ -185,7 +185,7 @@ ${reviewerText.slice(0, 45000)}
     return { type: generatedType, question, choices, answer, explanation };
   });
 
-  if (questions.length !== batchCount) {
+  assertQuestionVariety(questions, previousQuestions);\n\n  if (questions.length !== batchCount) {
     throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
   }
 
@@ -212,6 +212,13 @@ async function requestWithRetry(options) {
         formatRetries += 1;
         formatCorrection = `\nIMPORTANT CORRECTION: Your previous response violated the requested format. The exact validation error was: ${error.message}. Regenerate the ENTIRE batch. Every question.type must be exactly "${options.type}" and every question must follow that format's rules. Do not mix formats. Return only the corrected JSON.\n`;
         console.warn(`${options.provider} (${options.model}) returned an invalid question format; retrying once with explicit correction.`);
+        continue;
+      }
+
+      const varietyError = /Repeated or rephrased question detected/i.test(error.message || "");
+      if (varietyError && formatRetries < maxFormatRetries) {
+        formatRetries += 1;
+        formatCorrection = "\\nIMPORTANT: Your previous batch repeated or paraphrased an earlier question. Generate an entirely different batch testing different facts, concepts, or reasoning tasks. Do not change only wording, names, numbers, or question type.\\n";
         continue;
       }
 
@@ -471,7 +478,7 @@ app.post("/api/code-quiz/generate", async (req, res) => {
             if (!Array.isArray(parsed?.questions) || parsed.questions.length !== batchCount) throw new Error("Incomplete question batch.");
             const batch = parsed.questions.map(q => validateCodeQuestion(q, answerMode));
             const keys = batch.map(q => q.question.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
-            if (new Set(keys).size !== keys.length || keys.some(k => seen.has(k))) throw new Error("Duplicate question detected.");
+            if (new Set(keys).size !== keys.length || keys.some(k => seen.has(k))) throw new Error("Duplicate question detected.");\n            assertQuestionVariety(batch, questions.map(q => q.question));
             if (batch.filter(q => q.responseMode === "mcq").length !== mcqBatch || batch.filter(q => q.responseMode === "typed").length !== typedBatch) throw new Error("Answer mode balance mismatch.");
             accepted = { title: parsed.title, questions: batch }; activeProvider = pi;
           } catch (error) {
