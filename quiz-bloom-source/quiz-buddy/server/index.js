@@ -378,7 +378,7 @@ async function callCodeQuizProvider(cfg, prompt) {
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) { const error = new Error(payload?.error?.message || cfg.provider + " API error " + response.status); error.status = response.status; throw error; }
   const raw = cfg.provider === "groq" ? payload?.choices?.[0]?.message?.content || "" : (payload?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
-  return JSON.parse(raw.replace(/^\\x60\\x60\\x60json\\s*/i, "").replace(/\\x60\\x60\\x60$/i, "").trim());
+  return JSON.parse(raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
 }
 app.post("/api/code-quiz/generate", async (req, res) => {
   try {
@@ -397,7 +397,7 @@ app.post("/api/code-quiz/generate", async (req, res) => {
       if (total > 20 * 1024 * 1024) return res.status(400).json({ error: "Maximum combined picture size is 20 MB." });
       imageText = await extractImageReviewerText(images);
     }
-    const source = [typeof reviewerText === "string" ? reviewerText.trim() : "", imageText].filter(Boolean).join("\\n\\n");
+    const source = [typeof reviewerText === "string" ? reviewerText.trim() : "", imageText].filter(Boolean).join("\n\n");
     if (source.length < 80) return res.status(400).json({ error: "Kulang ang nabasang IT content. Gumamit ng malinaw na PDF o pictures." });
     const count = Number(questionCount);
     if (!Number.isInteger(count) || count < 1 || count > 50) return res.status(400).json({ error: "Pumili ng 1 hanggang 50 questions." });
@@ -412,14 +412,14 @@ app.post("/api/code-quiz/generate", async (req, res) => {
     for (let offset = 0; offset < count; offset += 5) {
       const batchCount = Math.min(5, count - offset), mcqDone = questions.filter(q => q.responseMode === "mcq").length;
       const mcqBatch = Math.max(0, Math.min(batchCount, mcqTotal - mcqDone)), typedBatch = batchCount - mcqBatch;
-      const prompt = ["Create exactly " + batchCount + " IT questions from the source. Use ONLY source-supported material; do not invent unrelated topics.", "Create exactly " + mcqBatch + " MCQ questions (responseMode mcq) and " + typedBatch + " typed questions (responseMode typed).", "MCQ must have exactly four distinct choices and answer must exactly match one. Typed questions omit choices.", "Use Code Understanding, Code Completion, Code Analysis, Concept/Definition, Tree/Graph, or CER only when supported by source.", "For relevant code include codeSnippet. For Tree/Graph include diagram {kind:'tree'|'graph',nodes:[{id,label,x,y}],edges:[{from,to}]}, x 35-485, y 35-225.", "Return JSON only: {title,questions:[{type,responseMode,question,choices,answer,acceptedAnswers,codeSnippet,diagram,explanation}]}", "Avoid repeating: " + questions.map(q => q.question).join(" | "), "SOURCE:\\n" + source.slice(0, 45000)].join("\\n");
+      const prompt = ["Create exactly " + batchCount + " IT questions from the source. Use ONLY source-supported material; do not invent unrelated topics.", "Create exactly " + mcqBatch + " MCQ questions (responseMode mcq) and " + typedBatch + " typed questions (responseMode typed).", "MCQ must have exactly four distinct choices and answer must exactly match one. Typed questions omit choices.", "Use Code Understanding, Code Completion, Code Analysis, Concept/Definition, Tree/Graph, or CER only when supported by source.", "For relevant code include codeSnippet. For Tree/Graph include diagram {kind:'tree'|'graph',nodes:[{id,label,x,y}],edges:[{from,to}]}, x 35-485, y 35-225.", "Return JSON only: {title,questions:[{type,responseMode,question,choices,answer,acceptedAnswers,codeSnippet,diagram,explanation}]}", "Avoid repeating: " + questions.map(q => q.question).join(" | "), "SOURCE:\n" + source.slice(0, 45000)].join("\n");
       let accepted = null;
       const failures = [];
       for (let pi = activeProvider; pi < providers.length && !accepted; pi++) {
         const cfg = providers[pi];
         for (let attempt = 0; attempt < 2 && !accepted; attempt++) {
           try {
-            const parsed = await callCodeQuizProvider(cfg, prompt + (attempt ? "\\nCorrect the validation error and regenerate the entire batch. Return JSON only." : ""));
+            const parsed = await callCodeQuizProvider(cfg, prompt + (attempt ? "\nCorrect the validation error and regenerate the entire batch. Return JSON only." : ""));
             if (!Array.isArray(parsed?.questions) || parsed.questions.length !== batchCount) throw new Error("Incomplete question batch.");
             const batch = parsed.questions.map(q => validateCodeQuestion(q, answerMode));
             const keys = batch.map(q => q.question.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
