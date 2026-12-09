@@ -346,6 +346,40 @@ app.post("/api/generate", async (req, res) => {
 });
 
 
+function validateCodeQuestion(q, answerMode) {
+  const mode = q?.responseMode, question = String(q?.question || "").trim(), answer = String(q?.answer || "").trim();
+  if (!["mcq", "typed"].includes(mode) || !question || !answer) throw new Error("Incomplete question or invalid response mode.");
+  if (answerMode === "Multiple Choice" && mode !== "mcq") throw new Error("Wrong answer mode: expected MCQ.");
+  if (answerMode === "Type answer" && mode !== "typed") throw new Error("Wrong answer mode: expected typed answer.");
+  const item = { type: String(q.type || "IT Concepts").slice(0, 80), responseMode: mode, question, answer, explanation: String(q.explanation || "").slice(0, 1500) };
+  if (mode === "mcq") {
+    const choices = Array.isArray(q.choices) ? q.choices.map(v => String(v).trim()).filter(Boolean) : [];
+    if (choices.length !== 4 || new Set(choices.map(v => v.toLowerCase())).size !== 4 || !choices.includes(answer)) throw new Error("Invalid MCQ choices or answer.");
+    item.choices = choices;
+  } else {
+    if (Array.isArray(q.choices) && q.choices.length) throw new Error("Typed question must not include choices.");
+    if (Array.isArray(q.acceptedAnswers)) item.acceptedAnswers = q.acceptedAnswers.map(String).slice(0, 5);
+  }
+  if (q.codeSnippet !== undefined) item.codeSnippet = String(q.codeSnippet).slice(0, 5000);
+  if (q.diagram && ["tree", "graph"].includes(q.diagram.kind) && Array.isArray(q.diagram.nodes) && Array.isArray(q.diagram.edges)) {
+    const nodes = q.diagram.nodes.slice(0, 40).map((n, i) => ({ id: String(n?.id ?? ("node-" + i)).slice(0, 40), label: String(n?.label ?? n?.id ?? ("Node " + (i + 1))).slice(0, 40), x: Number.isFinite(Number(n?.x)) ? Math.max(25, Math.min(495, Number(n.x))) : 70 + (i % 4) * 115, y: Number.isFinite(Number(n?.y)) ? Math.max(25, Math.min(235, Number(n.y))) : 55 + Math.floor(i / 4) * 80 }));
+    const ids = new Set(nodes.map(n => n.id));
+    if (ids.size !== nodes.length) throw new Error("Duplicate diagram node IDs.");
+    const edges = q.diagram.edges.slice(0, 80).map(e => ({ from: String(e?.from ?? ""), to: String(e?.to ?? "") }));
+    if (edges.some(e => !ids.has(e.from) || !ids.has(e.to) || e.from === e.to)) throw new Error("Invalid diagram edge.");
+    item.diagram = { kind: q.diagram.kind, nodes, edges };
+  }
+  return item;
+}
+async function callCodeQuizProvider(cfg, prompt) {
+  let response;
+  if (cfg.provider === "groq") response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.GROQ_API_KEY }, body: JSON.stringify({ model: cfg.model, messages: [{ role: "system", content: "Return accurate educational quiz JSON only." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: 5000, response_format: { type: "json_object" } }) });
+  else response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(cfg.model) + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.15, maxOutputTokens: 6000, responseMimeType: "application/json" } }) });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) { const error = new Error(payload?.error?.message || cfg.provider + " API error " + response.status); error.status = response.status; throw error; }
+  const raw = cfg.provider === "groq" ? payload?.choices?.[0]?.message?.content || "" : (payload?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
+  return JSON.parse(raw.replace(/^\\x60\\x60\\x60json\\s*/i, "").replace(/\\x60\\x60\\x60$/i, "").trim());
+}
 app.post("/api/code-quiz/generate", async (req, res) => {
   try {
     const { reviewerText, images = [], questionCount, answerMode = "Both", title } = req.body || {};
@@ -353,10 +387,9 @@ app.post("/api/code-quiz/generate", async (req, res) => {
     if (images.length && !process.env.GEMINI_API_KEY) return res.status(503).json({ error: "GEMINI_API_KEY is needed to read uploaded pictures." });
     let imageText = "";
     if (images.length) {
-      const allowed = ["image/jpeg", "image/png", "image/webp"];
       let total = 0;
       for (const image of images) {
-        if (!image || !allowed.includes(image.mimeType) || typeof image.data !== "string") return res.status(400).json({ error: "Only JPG, PNG, and WEBP images are supported." });
+        if (!image || !["image/jpeg", "image/png", "image/webp"].includes(image.mimeType) || typeof image.data !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) return res.status(400).json({ error: "Only valid JPG, PNG, and WEBP images are supported." });
         const bytes = Math.floor(image.data.length * 3 / 4);
         if (bytes > 5 * 1024 * 1024) return res.status(400).json({ error: "Maximum 5 MB per picture." });
         total += bytes;
@@ -364,112 +397,61 @@ app.post("/api/code-quiz/generate", async (req, res) => {
       if (total > 20 * 1024 * 1024) return res.status(400).json({ error: "Maximum combined picture size is 20 MB." });
       imageText = await extractImageReviewerText(images);
     }
-    const source = [typeof reviewerText === "string" ? reviewerText.trim() : "", imageText].filter(Boolean).join("\n\n");
+    const source = [typeof reviewerText === "string" ? reviewerText.trim() : "", imageText].filter(Boolean).join("\\n\\n");
     if (source.length < 80) return res.status(400).json({ error: "Kulang ang nabasang IT content. Gumamit ng malinaw na PDF o pictures." });
     const count = Number(questionCount);
     if (!Number.isInteger(count) || count < 1 || count > 50) return res.status(400).json({ error: "Pumili ng 1 hanggang 50 questions." });
     if (!["Both", "Multiple Choice", "Type answer"].includes(answerMode)) return res.status(400).json({ error: "Invalid answer mode." });
     const providers = [];
     if (process.env.GEMINI_API_KEY) providers.push({ provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" });
-    if (process.env.GROQ_API_KEY) providers.push({ provider: "groq", model: process.env.GROQ_MODEL || "openai/gpt-oss-20b" });
-    if (process.env.GROQ_API_KEY && (process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b") !== (process.env.GROQ_MODEL || "openai/gpt-oss-20b")) providers.push({ provider: "groq", model: process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b" });
+    if (process.env.GROQ_API_KEY) { const primary = process.env.GROQ_MODEL || "openai/gpt-oss-20b", backup = process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b"; providers.push({ provider: "groq", model: primary }); if (backup !== primary) providers.push({ provider: "groq", model: backup }); }
     if (!providers.length) return res.status(503).json({ error: "Configure GEMINI_API_KEY or GROQ_API_KEY in Render." });
-    const questions = [];
-    let quizTitle = String(title || "IT Code Quiz");
-    let activeProvider = 0;
+    const questions = [], seen = new Set();
+    let quizTitle = String(title || "IT Code Quiz").slice(0, 100), activeProvider = 0;
+    const mcqTotal = answerMode === "Both" ? Math.ceil(count / 2) : answerMode === "Multiple Choice" ? count : 0;
     for (let offset = 0; offset < count; offset += 5) {
-      const batchCount = Math.min(5, count - offset);
-      const prompt = [
-        "Create exactly " + batchCount + " IT/programming quiz questions from the source below. Use ONLY source-supported code, terms, definitions, and Tree/Graph material. Do not invent unrelated topics.",
-        "Requested answer mode: " + answerMode + ". Both means mix mcq and typed. Multiple Choice means all mcq. Type answer means all typed.",
-        "Use categories Code Understanding, Code Completion, Code Analysis, Concept/Definition, Tree/Graph, or CER only if the uploaded material supports them.",
-        "For code questions include codeSnippet when relevant. For code completion show a blank marker. For Tree/Graph questions include diagram {kind:'tree'|'graph',nodes:[{id,label,x,y}],edges:[{from,to}]}, with coordinates x 35-485 and y 35-225.",
-        "Typed questions omit choices and include answer plus optional acceptedAnswers. MCQ has exactly four choices and answer exactly matches one.",
-        "Return JSON only: {title,questions:[{type,responseMode:'mcq'|'typed',question,choices,answer,acceptedAnswers,codeSnippet,diagram,explanation}]}.",
-        "Source title: " + String(title || "IT Code Quiz").slice(0, 100),
-        "SOURCE:\n" + source.slice(0, 45000)
-      ].join("\n");
-      let batch = null;
+      const batchCount = Math.min(5, count - offset), mcqDone = questions.filter(q => q.responseMode === "mcq").length;
+      const mcqBatch = Math.max(0, Math.min(batchCount, mcqTotal - mcqDone)), typedBatch = batchCount - mcqBatch;
+      const prompt = ["Create exactly " + batchCount + " IT questions from the source. Use ONLY source-supported material; do not invent unrelated topics.", "Create exactly " + mcqBatch + " MCQ questions (responseMode mcq) and " + typedBatch + " typed questions (responseMode typed).", "MCQ must have exactly four distinct choices and answer must exactly match one. Typed questions omit choices.", "Use Code Understanding, Code Completion, Code Analysis, Concept/Definition, Tree/Graph, or CER only when supported by source.", "For relevant code include codeSnippet. For Tree/Graph include diagram {kind:'tree'|'graph',nodes:[{id,label,x,y}],edges:[{from,to}]}, x 35-485, y 35-225.", "Return JSON only: {title,questions:[{type,responseMode,question,choices,answer,acceptedAnswers,codeSnippet,diagram,explanation}]}", "Avoid repeating: " + questions.map(q => q.question).join(" | "), "SOURCE:\\n" + source.slice(0, 45000)].join("\\n");
+      let accepted = null;
       const failures = [];
-      for (let pi = activeProvider; pi < providers.length; pi++) {
+      for (let pi = activeProvider; pi < providers.length && !accepted; pi++) {
         const cfg = providers[pi];
-        try {
-          let response;
-          if (cfg.provider === "groq") {
-            response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-              method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.GROQ_API_KEY },
-              body: JSON.stringify({ model: cfg.model, messages: [{ role: "system", content: "Return accurate educational quiz JSON only." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: 5000, response_format: { type: "json_object" } })
-            });
-          } else {
-            response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(cfg.model) + ":generateContent", {
-              method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
-              body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.15, maxOutputTokens: 6000, responseMimeType: "application/json" } })
-            });
-          }
-          const payload = await response.json().catch(() => ({}));
-          if (!response.ok) throw new Error(payload?.error?.message || cfg.provider + " API error " + response.status);
-          const raw = cfg.provider === "groq" ? payload?.choices?.[0]?.message?.content || "" : (payload?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
-          const parsed = JSON.parse(raw.replace(/^\x60\x60\x60json\s*/i, "").replace(/\x60\x60\x60$/i, "").trim());
-          if (!Array.isArray(parsed.questions) || parsed.questions.length !== batchCount) throw new Error("Incomplete question batch.");
-          batch = parsed;
-          activeProvider = pi;
-          break;
-        } catch (error) { failures.push(cfg.provider + ": " + error.message); }
+        for (let attempt = 0; attempt < 2 && !accepted; attempt++) {
+          try {
+            const parsed = await callCodeQuizProvider(cfg, prompt + (attempt ? "\\nCorrect the validation error and regenerate the entire batch. Return JSON only." : ""));
+            if (!Array.isArray(parsed?.questions) || parsed.questions.length !== batchCount) throw new Error("Incomplete question batch.");
+            const batch = parsed.questions.map(q => validateCodeQuestion(q, answerMode));
+            const keys = batch.map(q => q.question.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
+            if (new Set(keys).size !== keys.length || keys.some(k => seen.has(k))) throw new Error("Duplicate question detected.");
+            if (batch.filter(q => q.responseMode === "mcq").length !== mcqBatch || batch.filter(q => q.responseMode === "typed").length !== typedBatch) throw new Error("Answer mode balance mismatch.");
+            accepted = { title: parsed.title, questions: batch }; activeProvider = pi;
+          } catch (error) { failures.push(cfg.provider + " (" + cfg.model + "): " + error.message); }
+        }
       }
-      if (!batch) return res.status(503).json({ error: "Hindi makabuo ng Code Quiz. " + failures.join(" | ") });
-      if (offset === 0) quizTitle = String(batch.title || quizTitle);
-      for (const q of batch.questions) {
-        const responseMode = q.responseMode === "typed" ? "typed" : "mcq";
-        if (answerMode === "Multiple Choice" && responseMode !== "mcq") throw new Error("AI returned the wrong answer mode.");
-        if (answerMode === "Type answer" && responseMode !== "typed") throw new Error("AI returned the wrong answer mode.");
-        const question = String(q.question || "").trim(), answer = String(q.answer || "").trim();
-        const choices = Array.isArray(q.choices) ? q.choices.map(v => String(v).trim()).filter(Boolean).slice(0, 4) : [];
-        if (!question || !answer || (responseMode === "mcq" && (choices.length !== 4 || !choices.includes(answer)))) throw new Error("AI returned an invalid question format.");
-        const item = { type: String(q.type || "IT Concepts"), responseMode, question, answer, explanation: String(q.explanation || "") };
-        if (responseMode === "mcq") item.choices = choices;
-        else if (Array.isArray(q.acceptedAnswers)) item.acceptedAnswers = q.acceptedAnswers.map(String).slice(0, 3);
-        if (q.codeSnippet) item.codeSnippet = String(q.codeSnippet).slice(0, 5000);
-        if (q.diagram && ["tree", "graph"].includes(q.diagram.kind) && Array.isArray(q.diagram.nodes) && Array.isArray(q.diagram.edges)) item.diagram = q.diagram;
-        questions.push(item);
-      }
+      if (!accepted) return res.status(503).json({ error: "Hindi makabuo ng valid Code Quiz batch. " + failures.join(" | ") });
+      if (offset === 0) quizTitle = String(accepted.title || quizTitle).slice(0, 100);
+      for (const q of accepted.questions) { seen.add(q.question.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()); questions.push(q); }
     }
     if (questions.length !== count) return res.status(502).json({ error: "Hindi kumpleto ang Code Quiz. Walang na-save." });
     res.json({ title: quizTitle, questions: questions.map((q, i) => ({ id: Date.now() + "-" + i, ...q })) });
-  } catch (error) {
-    console.error("Code Quiz generation error:", error);
-    res.status(500).json({ error: error.message || "May problema sa Code Quiz generator." });
-  }
+  } catch (error) { console.error("Code Quiz generation error:", error); res.status(error.status || 500).json({ error: error.message || "May problema sa Code Quiz generator." }); }
 });
-
-
 app.post("/api/code-quiz/grade", async (req, res) => {
   try {
     const { question, expectedAnswer, acceptedAnswers = [], explanation, userAnswer } = req.body || {};
     if (![question, expectedAnswer, userAnswer].every(v => typeof v === "string" && v.trim())) return res.status(400).json({ error: "Missing answer details." });
-    const prompt = "Grade this student's typed IT/programming answer fairly. Question: " + question +
-      "\nExpected answer: " + expectedAnswer + "\nAccepted equivalents: " + acceptedAnswers.join(" | ") +
-      "\nExplanation: " + String(explanation || "") + "\nStudent answer: " + userAnswer +
-      "\nJudge meaning and correctness, not exact wording. For C code, judge whether the required code is functionally equivalent and syntactically reasonable. Return JSON only: {\"correct\":true|false,\"feedback\":\"brief reason\"}. Be lenient with equivalent wording, but do not award a correct mark to an incomplete or unrelated answer.";
+    if (!Array.isArray(acceptedAnswers) || acceptedAnswers.length > 10 || acceptedAnswers.some(v => typeof v !== "string")) return res.status(400).json({ error: "Invalid accepted answers." });
+    const prompt = "Grade this student's typed IT/programming answer fairly. Question: " + question + "\\nExpected answer: " + expectedAnswer + "\\nAccepted equivalents: " + acceptedAnswers.join(" | ") + "\\nExplanation: " + String(explanation || "") + "\\nStudent answer: " + userAnswer + "\\nJudge meaning and correctness, not exact wording. Return JSON only: {\\"correct\\":true|false,\\"feedback\\":\\"brief reason\\"}. Do not award correct for incomplete or unrelated answers.";
     const providers = [];
     if (process.env.GEMINI_API_KEY) providers.push({ provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" });
-    if (process.env.GROQ_API_KEY) providers.push({ provider: "groq", model: process.env.GROQ_MODEL || "openai/gpt-oss-20b" });
+    if (process.env.GROQ_API_KEY) { const primary = process.env.GROQ_MODEL || "openai/gpt-oss-20b", backup = process.env.GROQ_BACKUP_MODEL || "openai/gpt-oss-120b"; providers.push({ provider: "groq", model: primary }); if (backup !== primary) providers.push({ provider: "groq", model: backup }); }
     for (const cfg of providers) {
-      try {
-        let response;
-        if (cfg.provider === "groq") response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.GROQ_API_KEY }, body: JSON.stringify({ model: cfg.model, messages: [{ role: "user", content: prompt }], temperature: 0, response_format: { type: "json_object" } }) });
-        else response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(cfg.model) + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0, responseMimeType: "application/json" } }) });
-        const payload = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(payload?.error?.message || "AI grading failed.");
-        const raw = cfg.provider === "groq" ? payload?.choices?.[0]?.message?.content || "" : (payload?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
-        const result = JSON.parse(raw.trim());
-        return res.json({ isCorrect: result.correct === true, feedback: String(result.feedback || "") });
-      } catch (error) { console.warn("Typed answer grading provider failed:", error.message); }
+      try { const parsed = await callCodeQuizProvider(cfg, prompt); if (typeof parsed.correct !== "boolean") throw new Error("Invalid grading response."); return res.json({ isCorrect: parsed.correct, feedback: String(parsed.feedback || "").slice(0, 1000) }); }
+      catch (error) { console.warn("Typed answer grader failed:", cfg.provider, cfg.model, error.message); }
     }
     return res.status(503).json({ error: "Hindi available ang AI grader ngayon. Subukan ulit." });
-  } catch (error) {
-    console.error("Code Quiz grading error:", error);
-    res.status(500).json({ error: "Hindi ma-check ang typed answer." });
-  }
+  } catch (error) { console.error("Code Quiz grading error:", error); res.status(500).json({ error: "Hindi ma-check ang typed answer." }); }
 });
 
 app.use(express.static(distPath));
