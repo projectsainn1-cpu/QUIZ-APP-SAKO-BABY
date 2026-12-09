@@ -139,10 +139,13 @@ ${reviewerText.slice(0, 8000)}
   const raw = provider === "groq" ? payload?.choices?.[0]?.message?.content || "" : (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("");
 
   let parsed;
+  const cleanedRaw = raw.replace(/^\\s*```(?:json)?\\s*/i, "").replace(/```\\s*$/i, "").trim();
   try {
-    parsed = JSON.parse(raw.replace(/^```json\s*/i, "").replace(/```$/i, "").trim());
+    parsed = JSON.parse(cleanedRaw);
   } catch {
-    throw new Error(`Gemini returned incomplete or invalid JSON. Please try again.`);
+    const error = new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned incomplete or invalid JSON. Please try again.`);
+    error.code = "INVALID_JSON_RESPONSE";
+    throw error;
   }
 
   // Normalize common JSON wrappers while keeping the question list strict.
