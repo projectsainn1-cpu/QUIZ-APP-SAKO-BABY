@@ -70,7 +70,7 @@ Return ONLY valid JSON, no markdown, in this schema:
 
 Do not stop early. Every question must have a non-empty question and answer. For Identification, omit choices. Keep explanations helpful and concise.
 QUESTION VARIETY IS CRITICAL:
-- Every question must test a DIFFERENT learning target, fact, concept, example, or reasoning skill from every other question.
+- Every question must test a DIFFERENT learning target, fact, concept, example, or reasoning skill from every other question. Include a truthful, specific learningTarget label for each question; do not disguise the same target with a different label.
 - Do not ask the same fact in a different sentence, swap names/numbers, reverse the wording, or turn an MCQ into Identification/True-False to disguise a repeat.
 - Vary the cognitive task: definition, purpose, comparison, cause/effect, sequence, application to a new example, interpretation, or consequence, but only when the source supports it.
 - Cover different sections and details of the reviewer instead of repeatedly testing its most obvious points.
@@ -156,7 +156,7 @@ ${reviewerText.slice(0, 45000)}
     const question = String(q.question || "").trim();
     const choices = Array.isArray(q.choices) ? q.choices.map(choice => String(choice).trim()).filter(Boolean).slice(0, 4) : [];
     const answer = String(q.answer || "").trim();
-    const explanation = String(q.explanation || "").trim();
+    const explanation = String(q.explanation || "").trim();\n    const learningTarget = String(q.learningTarget || "").trim();\n    if (learningTarget.length < 4) throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} omitted the distinct learningTarget for question ${index + 1}.`);
 
     // A specifically requested format is a strict contract, not a suggestion.
     if (type !== "Mixed" && generatedType !== type) {
@@ -182,10 +182,10 @@ ${reviewerText.slice(0, 45000)}
       }
     }
 
-    return { type: generatedType, question, choices, answer, explanation };
+    return { type: generatedType, learningTarget, question, choices, answer, explanation };
   });
 
-  assertQuestionVariety(questions, previousQuestions);\n\n  if (questions.length !== batchCount) {
+  assertQuestionVariety(questions.map(q => ({ question: q.learningTarget + " " + q.question + " " + q.answer })), previousQuestions);\n\n  if (questions.length !== batchCount) {
     throw new Error(`${provider === "groq" ? "Groq" : "Gemini"} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
   }
 
@@ -389,7 +389,7 @@ function validateCodeQuestion(q, answerMode) {
   if (!["mcq", "typed"].includes(mode) || !question || !answer) throw new Error("Incomplete question or invalid response mode.");
   if (answerMode === "Multiple Choice" && mode !== "mcq") throw new Error("Wrong answer mode: expected MCQ.");
   if (answerMode === "Type answer" && mode !== "typed") throw new Error("Wrong answer mode: expected typed answer.");
-  const item = { type: String(q.type || "IT Concepts").slice(0, 80), responseMode: mode, question, answer, explanation: String(q.explanation || "").slice(0, 1500) };
+  const learningTarget = String(q.learningTarget || "").trim();\n  if (learningTarget.length < 4) throw new Error("Missing distinct learningTarget.");\n  const item = { type: String(q.type || "IT Concepts").slice(0, 80), responseMode: mode, learningTarget, question, answer, explanation: String(q.explanation || "").slice(0, 1500) };
   if (mode === "mcq") {
     const choices = Array.isArray(q.choices) ? q.choices.map(v => String(v).trim()).filter(Boolean) : [];
     if (choices.length !== 4 || new Set(choices.map(v => v.toLowerCase())).size !== 4 || !choices.includes(answer)) throw new Error("Invalid MCQ choices or answer.");
@@ -423,7 +423,7 @@ function getCodeQuizSourceExcerpt(source, maxChars = 9000) {
 
 async function callCodeQuizProvider(cfg, prompt) {
   let response;
-  if (cfg.provider === "groq") response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.GROQ_API_KEY }, body: JSON.stringify({ model: cfg.model, messages: [{ role: "system", content: "Return accurate educational quiz JSON only." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: 2200, response_format: { type: "json_object" } }) });
+  if (cfg.provider === "groq") response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.GROQ_API_KEY }, body: JSON.stringify({ model: cfg.model, messages: [{ role: "system", content: "Return accurate educational quiz JSON only." }, { role: "user", content: prompt }], temperature: 0.35, max_completion_tokens: 2200, response_format: { type: "json_object" } }) });
   else response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(cfg.model) + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.15, maxOutputTokens: 6000, responseMimeType: "application/json" } }) });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) { const error = new Error(payload?.error?.message || cfg.provider + " API error " + response.status); error.status = response.status; throw error; }
@@ -462,9 +462,9 @@ app.post("/api/code-quiz/generate", async (req, res) => {
     for (let offset = 0; offset < count; offset += 5) {
       const batchCount = Math.min(5, count - offset), mcqDone = questions.filter(q => q.responseMode === "mcq").length;
       const mcqBatch = Math.max(0, Math.min(batchCount, mcqTotal - mcqDone)), typedBatch = batchCount - mcqBatch;
-      const previousQuestions = questions.slice(-12).map(q => q.question.slice(0, 140));
+      const previousQuestions = questions.map(q => q.question + " [answer: " + q.answer.slice(0, 100) + "]");
       const sourceExcerpt = getCodeQuizSourceExcerpt(source);
-      const prompt = ["Create exactly " + batchCount + " IT questions from the supplied source excerpts. Use ONLY source-supported material; do not invent unrelated topics.", "Create exactly " + mcqBatch + " MCQ questions (responseMode mcq) and " + typedBatch + " typed questions (responseMode typed).", "MCQ must have exactly four distinct choices and answer must exactly match one. Typed questions omit choices.", "Use Code Understanding, Code Completion, Code Analysis, Concept/Definition, Tree/Graph, or CER only when supported by source.", "For relevant code include codeSnippet. For Tree/Graph include diagram {kind:'tree'|'graph',nodes:[{id,label,x,y}],edges:[{from,to}]}, x 35-485, y 35-225.", "Return JSON only: {title,questions:[{type,responseMode,question,choices,answer,acceptedAnswers,codeSnippet,diagram,explanation}]}", "Do not repeat, paraphrase, reverse, or lightly modify these earlier questions. Each new question must test a different learning target: " + previousQuestions.join(" | "),
+      const prompt = ["Create exactly " + batchCount + " IT questions from the supplied source excerpts. Use ONLY source-supported material; do not invent unrelated topics.", "Create exactly " + mcqBatch + " MCQ questions (responseMode mcq) and " + typedBatch + " typed questions (responseMode typed).", "MCQ must have exactly four distinct choices and answer must exactly match one. Typed questions omit choices.", "Use Code Understanding, Code Completion, Code Analysis, Concept/Definition, Tree/Graph, or CER only when supported by source.", "For relevant code include codeSnippet. For Tree/Graph include diagram {kind:'tree'|'graph',nodes:[{id,label,x,y}],edges:[{from,to}]}, x 35-485, y 35-225.", "Return JSON only: {title,questions:[{type,responseMode,learningTarget,question,choices,answer,acceptedAnswers,codeSnippet,diagram,explanation}]}. Every learningTarget must identify a distinct source fact/concept/skill, not merely reword another target.", "Do not repeat, paraphrase, reverse, or lightly modify these earlier questions or their answers. Each new question must test a different learning target: " + previousQuestions.join(" | "),
         "QUESTION DIVERSITY: Cover distinct facts, concepts, examples, and reasoning skills across the source. Do not ask the same fact with synonyms, changed numbers/names, reversed wording, or a different answer mode. Avoid repeatedly asking for definitions; vary purpose, comparison, application, sequence, cause/effect, and interpretation only when supported by the source.", "SOURCE EXCERPTS (representative sections from across the uploaded material):\n" + sourceExcerpt].join("\n");
       let accepted = null;
       const failures = [];
@@ -478,7 +478,7 @@ app.post("/api/code-quiz/generate", async (req, res) => {
             if (!Array.isArray(parsed?.questions) || parsed.questions.length !== batchCount) throw new Error("Incomplete question batch.");
             const batch = parsed.questions.map(q => validateCodeQuestion(q, answerMode));
             const keys = batch.map(q => q.question.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim());
-            if (new Set(keys).size !== keys.length || keys.some(k => seen.has(k))) throw new Error("Duplicate question detected.");\n            assertQuestionVariety(batch, questions.map(q => q.question));
+            if (new Set(keys).size !== keys.length || keys.some(k => seen.has(k))) throw new Error("Duplicate question detected.");\n            assertQuestionVariety(batch.map(q => ({ question: q.learningTarget + " " + q.question + " " + q.answer })), questions.map(q => q.learningTarget + " " + q.question + " " + q.answer));
             if (batch.filter(q => q.responseMode === "mcq").length !== mcqBatch || batch.filter(q => q.responseMode === "typed").length !== typedBatch) throw new Error("Answer mode balance mismatch.");
             accepted = { title: parsed.title, questions: batch }; activeProvider = pi;
           } catch (error) {
