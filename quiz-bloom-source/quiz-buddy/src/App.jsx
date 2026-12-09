@@ -19,6 +19,11 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [file, setFile] = useState(null);
   const [imageFiles, setImageFiles] = useState([]);
+  const [codeFile, setCodeFile] = useState(null);
+  const [codeImageFiles, setCodeImageFiles] = useState([]);
+  const [codeTitle, setCodeTitle] = useState("");
+  const [codeCount, setCodeCount] = useState(10);
+  const [codeAnswerMode, setCodeAnswerMode] = useState("Both");
   const [quizTitle, setQuizTitle] = useState("");
   const [count, setCount] = useState(10);
   const [type, setType] = useState("Mixed");
@@ -163,6 +168,47 @@ export default function App() {
     finally { setLoading(false); }
   }
 
+  async function generateCodeQuiz(e) {
+    e.preventDefault();
+    if (!codeFile && codeImageFiles.length === 0) { setNotice("Mag-upload muna ng IT PDF o picture ng lesson/code/diagram."); return; }
+    if (codeImageFiles.length > 10) { setNotice("Maximum na 10 pictures lang ang puwedeng i-upload."); return; }
+    if (codeImageFiles.some(image => !["image/jpeg", "image/png", "image/webp"].includes(image.type))) { setNotice("JPG, PNG, at WEBP images lang ang supported."); return; }
+    if (codeImageFiles.some(image => image.size > 5 * 1024 * 1024) || codeImageFiles.reduce((n, image) => n + image.size, 0) > 20 * 1024 * 1024) { setNotice("Maximum 5 MB bawat picture at 20 MB combined."); return; }
+    if (!online) { setNotice("Kailangan ng internet para mag-generate ng Code Quiz."); return; }
+    setLoading(true); setNotice("");
+    try {
+      const reviewerText = codeFile ? await extractPdfText(codeFile) : "";
+      const images = await Promise.all(codeImageFiles.map(image => new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve({ mimeType: image.type, data: String(reader.result).split(",")[1] });
+        reader.onerror = () => reject(new Error("Hindi mabasa ang isang uploaded picture."));
+        reader.readAsDataURL(image);
+      })));
+      const sourceTitle = codeTitle || codeFile?.name?.replace(/\.pdf$/i, "") || codeImageFiles[0]?.name?.replace(/\.[^.]+$/, "") || "IT Code Quiz";
+      const response = await fetch("/api/code-quiz/generate", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reviewerText, images, questionCount: codeCount, answerMode: codeAnswerMode, title: sourceTitle })
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "Hindi nakagawa ng Code Quiz.");
+      if (!Array.isArray(body.questions) || body.questions.length !== codeCount) throw new Error("Hindi kumpleto ang generated quiz. Walang na-save; subukan ulit.");
+      const newQuiz = {
+        id: uid(), user_id: session.user.id, title: body.title || sourceTitle,
+        source_name: [codeFile?.name, ...codeImageFiles.map(image => image.name)].filter(Boolean).join(", "),
+        question_count: body.questions.length, questions: body.questions.map(q => ({ ...q, codeQuiz: true })),
+        created_at: new Date().toISOString()
+      };
+      const { data, error } = await supabase.from("quizzes").insert(newQuiz).select().single();
+      if (error) throw error;
+      await cacheQuiz(data);
+      setQuizzes(prev => [data, ...prev.filter(q => q.id !== data.id)]);
+      setCodeFile(null); setCodeImageFiles([]); setCodeTitle(""); e.target.reset();
+      setNotice("IT Code Quiz generated at na-save sa library!");
+      setTab("library");
+    } catch (e) { setNotice(e.message); }
+    finally { setLoading(false); }
+  }
+
   async function downloadOffline(quiz) {
     await cacheQuiz(quiz);
     setQuizzes(prev => prev.map(q => q.id === quiz.id ? { ...q, offlineSaved: true } : q));
@@ -181,16 +227,35 @@ export default function App() {
   }
 
   function startQuiz(quiz) {
-    setActiveQuiz(quiz); setQuestionIndex(0); setSelected(""); setRevealed(false);
+    setActiveQuiz({ ...quiz, quiz_mode: quiz.quiz_mode || (quiz.questions?.some(q => q.codeQuiz) ? "code" : undefined) }); setQuestionIndex(0); setSelected(""); setRevealed(false);
     setAnswers([]); setFinished(false); setTab("take");
   }
 
-  function submitAnswer() {
+  async function submitAnswer() {
     if (!selected.trim()) return;
-    setRevealed(true);
     const q = activeQuiz.questions[questionIndex];
-    const correct = normalize(selected) === normalize(q.answer);
-    setAnswers(prev => [...prev, { question_id: q.id, question: q.question, chosen: selected, correct_answer: q.answer, is_correct: correct, explanation: q.explanation }]);
+    let correct = normalize(selected) === normalize(q.answer);
+    let feedback = q.explanation || "";
+    if (q.responseMode === "typed" && activeQuiz.quiz_mode === "code") {
+      setLoading(true);
+      try {
+        const response = await fetch("/api/code-quiz/grade", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: q.question, expectedAnswer: q.answer, acceptedAnswers: q.acceptedAnswers || [], explanation: q.explanation, userAnswer: selected })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Hindi ma-check ang answer.");
+        correct = result.isCorrect === true;
+        feedback = result.feedback || feedback;
+      } catch (error) {
+        setNotice(error.message + " Hindi muna mamarkahang correct ang typed answer.");
+        correct = false;
+      } finally { setLoading(false); }
+    } else if (q.responseMode === "typed" && q.acceptedAnswers?.length) {
+      correct = q.acceptedAnswers.some(a => normalize(selected) === normalize(a));
+    }
+    setRevealed(true);
+    setAnswers(prev => [...prev, { question_id: q.id, question: q.question, chosen: selected, correct_answer: q.answer, is_correct: correct, explanation: feedback }]);
   }
 
   function nextQuestion() {
@@ -266,6 +331,7 @@ export default function App() {
         <nav className="tabs">
           <button className={tab==="library"?"active":""} onClick={()=>setTab("library")}>Library</button>
           <button className={tab==="create"?"active":""} onClick={()=>setTab("create")}>＋ Create</button>
+          <button className={tab==="code"?"active":""} onClick={()=>setTab("code")}>{"<>"} Code Quiz</button>
           <button className={tab==="history"?"active":""} onClick={()=>setTab("history")}>History</button>
         </nav>
 
@@ -292,6 +358,21 @@ export default function App() {
             {!online && <small className="muted">AI generation needs internet. Your downloaded quizzes still work offline.</small>}
           </form>
         </section>}
+        {tab==="code" && <section className="panel stack">
+          <div><p className="eyebrow">ITE 14 · IT REVIEWER</p><h2>{"<>"} Code Quiz</h2><p className="muted">I-upload ang IT PDF, code examples, notes, o pictures ng Tree/Graph diagrams. Ang quiz ay ibabatay sa laman ng files mo—kasama ang code understanding, completion, output, concepts, definitions, at diagrams.</p></div>
+          <form onSubmit={generateCodeQuiz} className="stack">
+            <label className="upload-box"><span className="upload-icon">↑</span><strong>{codeFile ? codeFile.name : "Choose IT PDF reviewer"}</strong><small>PDF · puwedeng isabay sa pictures</small><input type="file" accept="application/pdf,.pdf" onChange={e=>setCodeFile(e.target.files?.[0]||null)}/></label>
+            <label className="upload-box"><span className="upload-icon">▧</span><strong>Choose code/diagram pictures (up to 10)</strong><small>JPG, PNG, WEBP · maximum 5 MB bawat picture</small><input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>{const selected=Array.from(e.target.files||[]);setCodeImageFiles(prev=>[...prev,...selected].slice(0,10));e.target.value="";}}/></label>
+            {codeImageFiles.length>0 && <div className="uploaded-images"><strong>{codeImageFiles.length}/10 pictures selected</strong>{codeImageFiles.map((image,index)=><div className="uploaded-image-row" key={image.name+index}><span>{image.name}</span><button type="button" className="link-button" onClick={()=>setCodeImageFiles(prev=>prev.filter((_,i)=>i!==index))}>Remove</button></div>)}</div>}
+            <label>Quiz title <input value={codeTitle} onChange={e=>setCodeTitle(e.target.value)} placeholder="e.g. ITE 14 - Trees and Graphs"/></label>
+            <div className="form-row">
+              <label>Number of questions<select value={codeCount} onChange={e=>setCodeCount(Number(e.target.value))}>{[5,10,15,20,30,40,50].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+              <label>Answer mode<select value={codeAnswerMode} onChange={e=>setCodeAnswerMode(e.target.value)}><option>Both</option><option>Multiple Choice</option><option>Type answer</option></select></label>
+            </div>
+            <p className="muted">Both = may multiple choice at may ikaw ang magta-type. Ang code at diagram questions ay ipapakita kung supported ng uploaded lesson.</p>
+            <button className="primary" disabled={loading || !online}>{loading?"Reading IT files and generating...":"✦ Generate Code Quiz"}</button>
+          </form>
+        </section>}
         {tab==="history" && <section className="stack">
           <div><h2>Quiz history</h2><p className="muted">Every attempt is saved separately.</p></div>
           {attempts.length===0 ? <EmptyState title="No attempts yet" text="Finish a quiz and your scores will appear here."/> :
@@ -303,10 +384,12 @@ export default function App() {
           <div className="progress-track"><div style={{width:`${((questionIndex+1)/activeQuiz.questions.length)*100}%`}}/></div>
           <p className="eyebrow">{activeQuiz.title} · {currentQuestion.type}</p>
           <h2 className="question-text">{currentQuestion.question}</h2>
-          {currentQuestion.type==="Identification" ? <input className="answer-input" value={selected} onChange={e=>setSelected(e.target.value)} disabled={revealed} placeholder="Type your answer here..."/> :
+          {currentQuestion.codeSnippet && <pre className="code-snippet"><code>{currentQuestion.codeSnippet}</code></pre>}
+          {currentQuestion.diagram && <DiagramView diagram={currentQuestion.diagram}/>}
+          {currentQuestion.responseMode==="typed" || currentQuestion.type==="Identification" ? <textarea className="answer-input code-answer" value={selected} onChange={e=>setSelected(e.target.value)} disabled={revealed} placeholder={currentQuestion.type==="Code Completion"?"Type the missing/next C code here...":"Type your answer here..."}/> :
             <div className="choices">{(currentQuestion.choices?.length?currentQuestion.choices:["True","False"]).map(choice=><button key={choice} disabled={revealed} className={`choice ${selected===choice?"chosen":""} ${revealed && normalize(choice)===normalize(currentQuestion.answer)?"correct":""} ${revealed && selected===choice && !currentAnswer?.is_correct?"wrong":""}`} onClick={()=>setSelected(choice)}>{choice}</button>)}</div>}
-          {revealed && <div className={`feedback ${currentAnswer?.is_correct?"good":"bad"}`}><strong>{currentAnswer?.is_correct?"Correct! ✨":"Not quite!"}</strong><p>Correct answer: <b>{currentQuestion.answer}</b></p><p>{currentQuestion.explanation}</p></div>}
-          {!revealed ? <button className="primary" disabled={!selected.trim()} onClick={submitAnswer}>Submit answer</button> : <button className="primary" onClick={nextQuestion}>{questionIndex+1===activeQuiz.questions.length?"See results":"Next question →"}</button>}
+          {revealed && <div className={`feedback ${currentAnswer?.is_correct?"good":"bad"}`}><strong>{currentAnswer?.is_correct?"Correct! ✨":"Not quite!"}</strong><p>Correct answer: <b>{currentQuestion.answer}</b></p><p>{currentAnswer?.explanation || currentQuestion.explanation}</p></div>}
+          {!revealed ? <button className="primary" disabled={!selected.trim() || loading} onClick={submitAnswer}>{loading?"Checking answer...":"Submit answer"}</button> : <button className="primary" onClick={nextQuestion}>{questionIndex+1===activeQuiz.questions.length?"See results":"Next question →"}</button>}
         </section>}
 
         {tab==="result" && activeQuiz && <section className="panel result-panel stack">
@@ -321,6 +404,14 @@ export default function App() {
   );
 }
 
+function DiagramView({diagram}) {
+  const nodes = Array.isArray(diagram?.nodes) ? diagram.nodes : [];
+  const edges = Array.isArray(diagram?.edges) ? diagram.edges : [];
+  if (!nodes.length) return null;
+  const positions = nodes.map((node, i) => ({...node, x: Number.isFinite(node.x) ? node.x : 70 + (i % 4) * 115, y: Number.isFinite(node.y) ? node.y : 55 + Math.floor(i / 4) * 95}));
+  const byId = Object.fromEntries(positions.map(n=>[String(n.id),n]));
+  return <div className="diagram-wrap"><small>{diagram.kind==="tree"?"TREE DIAGRAM":"GRAPH DIAGRAM"}</small><svg viewBox="0 0 520 260" role="img" aria-label="Question diagram">{edges.map((edge,i)=>{const a=byId[String(edge.from)],b=byId[String(edge.to)];return a&&b?<line key={i} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#b78aa9" strokeWidth="2"/>:null;})}{positions.map(node=><g key={node.id}><circle cx={node.x} cy={node.y} r="22" fill="#f8eaf3" stroke="#a95687" strokeWidth="2"/><text x={node.x} y={node.y+4} textAnchor="middle" fontSize="12" fill="#563d50">{node.label||node.id}</text></g>)}</svg></div>;
+}
 function normalize(s) { return String(s||"").trim().toLowerCase().replace(/[.,!?;:]/g,"").replace(/\s+/g," "); }
 function EmptyState({title,text}) { return <div className="empty"><span>✿</span><h3>{title}</h3><p>{text}</p></div>; }
 function SetupScreen() {
