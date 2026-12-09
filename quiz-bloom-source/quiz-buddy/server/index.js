@@ -441,6 +441,37 @@ app.post("/api/code-quiz/generate", async (req, res) => {
   }
 });
 
+
+app.post("/api/code-quiz/grade", async (req, res) => {
+  try {
+    const { question, expectedAnswer, acceptedAnswers = [], explanation, userAnswer } = req.body || {};
+    if (![question, expectedAnswer, userAnswer].every(v => typeof v === "string" && v.trim())) return res.status(400).json({ error: "Missing answer details." });
+    const prompt = "Grade this student's typed IT/programming answer fairly. Question: " + question +
+      "\nExpected answer: " + expectedAnswer + "\nAccepted equivalents: " + acceptedAnswers.join(" | ") +
+      "\nExplanation: " + String(explanation || "") + "\nStudent answer: " + userAnswer +
+      "\nJudge meaning and correctness, not exact wording. For C code, judge whether the required code is functionally equivalent and syntactically reasonable. Return JSON only: {\"correct\":true|false,\"feedback\":\"brief reason\"}. Be lenient with equivalent wording, but do not award a correct mark to an incomplete or unrelated answer.";
+    const providers = [];
+    if (process.env.GEMINI_API_KEY) providers.push({ provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" });
+    if (process.env.GROQ_API_KEY) providers.push({ provider: "groq", model: process.env.GROQ_MODEL || "openai/gpt-oss-20b" });
+    for (const cfg of providers) {
+      try {
+        let response;
+        if (cfg.provider === "groq") response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.GROQ_API_KEY }, body: JSON.stringify({ model: cfg.model, messages: [{ role: "user", content: prompt }], temperature: 0, response_format: { type: "json_object" } }) });
+        else response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(cfg.model) + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0, responseMimeType: "application/json" } }) });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(payload?.error?.message || "AI grading failed.");
+        const raw = cfg.provider === "groq" ? payload?.choices?.[0]?.message?.content || "" : (payload?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
+        const result = JSON.parse(raw.trim());
+        return res.json({ isCorrect: result.correct === true, feedback: String(result.feedback || "") });
+      } catch (error) { console.warn("Typed answer grading provider failed:", error.message); }
+    }
+    return res.status(503).json({ error: "Hindi available ang AI grader ngayon. Subukan ulit." });
+  } catch (error) {
+    console.error("Code Quiz grading error:", error);
+    res.status(500).json({ error: "Hindi ma-check ang typed answer." });
+  }
+});
+
 app.use(express.static(distPath));
 
 app.get("*", (_req, res) =>
