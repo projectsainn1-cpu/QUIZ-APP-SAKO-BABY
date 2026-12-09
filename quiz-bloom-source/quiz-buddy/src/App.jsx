@@ -231,14 +231,31 @@ export default function App() {
     setAnswers([]); setFinished(false); setTab("take");
   }
 
-  function submitAnswer() {
+  async function submitAnswer() {
     if (!selected.trim()) return;
-    setRevealed(true);
     const q = activeQuiz.questions[questionIndex];
-    const correct = q.responseMode === "typed"
-      ? (q.acceptedAnswers?.length ? q.acceptedAnswers.some(a => normalize(selected) === normalize(a)) : normalize(selected) === normalize(q.answer))
-      : normalize(selected) === normalize(q.answer);
-    setAnswers(prev => [...prev, { question_id: q.id, question: q.question, chosen: selected, correct_answer: q.answer, is_correct: correct, explanation: q.explanation }]);
+    let correct = normalize(selected) === normalize(q.answer);
+    let feedback = q.explanation || "";
+    if (q.responseMode === "typed" && activeQuiz.quiz_mode === "code") {
+      setLoading(true);
+      try {
+        const response = await fetch("/api/code-quiz/grade", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: q.question, expectedAnswer: q.answer, acceptedAnswers: q.acceptedAnswers || [], explanation: q.explanation, userAnswer: selected })
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Hindi ma-check ang answer.");
+        correct = result.isCorrect === true;
+        feedback = result.feedback || feedback;
+      } catch (error) {
+        setNotice(error.message + " Hindi muna mamarkahang correct ang typed answer.");
+        correct = false;
+      } finally { setLoading(false); }
+    } else if (q.responseMode === "typed" && q.acceptedAnswers?.length) {
+      correct = q.acceptedAnswers.some(a => normalize(selected) === normalize(a));
+    }
+    setRevealed(true);
+    setAnswers(prev => [...prev, { question_id: q.id, question: q.question, chosen: selected, correct_answer: q.answer, is_correct: correct, explanation: feedback }]);
   }
 
   function nextQuestion() {
