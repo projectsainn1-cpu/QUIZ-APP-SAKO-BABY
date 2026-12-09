@@ -115,7 +115,12 @@ export default function App() {
       if (!error || error.code === "23505") await markAttemptSynced(a.id);
     }
     const local = await getLocalAttempts();
-    if (local.length) setAttempts(local.sort((a,b) => new Date(b.completed_at)-new Date(a.completed_at)));
+    if (local.length) {
+      setAttempts(current => {
+        const merged = new Map([...current, ...local].map(attempt => [attempt.id, attempt]));
+        return [...merged.values()].sort((a,b) => new Date(b.completed_at)-new Date(a.completed_at));
+      });
+    }
   }
 
   async function handleAuth(e) {
