@@ -195,7 +195,7 @@ export default function App() {
       const newQuiz = {
         id: uid(), user_id: session.user.id, title: body.title || sourceTitle,
         source_name: [codeFile?.name, ...codeImageFiles.map(image => image.name)].filter(Boolean).join(", "),
-        question_count: body.questions.length, questions: body.questions, quiz_mode: "code",
+        question_count: body.questions.length, questions: body.questions.map(q => ({ ...q, codeQuiz: true })),
         created_at: new Date().toISOString()
       };
       const { data, error } = await supabase.from("quizzes").insert(newQuiz).select().single();
@@ -227,7 +227,7 @@ export default function App() {
   }
 
   function startQuiz(quiz) {
-    setActiveQuiz(quiz); setQuestionIndex(0); setSelected(""); setRevealed(false);
+    setActiveQuiz({ ...quiz, quiz_mode: quiz.quiz_mode || (quiz.questions?.some(q => q.codeQuiz) ? "code" : undefined) }); setQuestionIndex(0); setSelected(""); setRevealed(false);
     setAnswers([]); setFinished(false); setTab("take");
   }
 
