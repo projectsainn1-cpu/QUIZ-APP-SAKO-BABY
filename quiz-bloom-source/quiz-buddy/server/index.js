@@ -286,6 +286,8 @@ async function requestWithRetry(options) {
   const maxFormatRetries = 1;
   const maxPartialRetries = 2;
   const maxVarietyRetries = 5;
+  const maxInvalidItemRefills = 12;
+  let invalidItemRefills = 0;
   let transientRetries = 0;
   let formatRetries = 0;
   let partialRetries = 0;
@@ -303,6 +305,26 @@ async function requestWithRetry(options) {
         ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions], duplicateCount: batch.duplicateCount || 0 }
         : batch;
     } catch (error) {
+      if (error.code === "INVALID_QUESTION_BATCH_ITEMS" && invalidItemRefills < maxInvalidItemRefills) {
+        const validQuestions = Array.isArray(error.partialQuestions) ? error.partialQuestions : [];
+        const missingCount = options.batchCount - validQuestions.length;
+        if (validQuestions.length > 0) {
+          collectedQuestions.push(...validQuestions);
+          collectedTitle = collectedTitle || error.partialTitle || String(options.title || "");
+        }
+        options = {
+          ...options,
+          batchCount: missingCount,
+          previousQuestions: [...options.previousQuestions, ...validQuestions.map(q => q.question)]
+        };
+        invalidItemRefills++;
+        formatCorrection = `\\nIMPORTANT: ${validQuestions.length} item(s) from the previous batch were valid and have been kept. Generate EXACTLY ${missingCount} replacement question(s). The selected format is "${options.type}". Every replacement MUST follow that format exactly. Do not return Identification or True/False when Multiple Choice was requested. Return complete valid JSON only.\\n`;
+        transientRetries = 0;
+        formatRetries = 0;
+        console.warn(`${options.provider} rejected ${error.rejectedReasons?.length || 0} invalid item(s); keeping ${validQuestions.length} valid and requesting ${missingCount} replacements (attempt ${invalidItemRefills}/${maxInvalidItemRefills}).`);
+        continue;
+      }
+
       if (["INVALID_JSON_RESPONSE", "INVALID_QUESTION_LIST", "PROVIDER_JSON_VALIDATION"].includes(error.code) && formatRetries < maxFormatRetries) {
         formatRetries += 1;
         formatCorrection = error.code === "INVALID_QUESTION_LIST"
