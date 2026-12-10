@@ -42,12 +42,12 @@ function normalizeQuestionText(value) {
     .normalize("NFKC")
     .replace(/[^a-z0-9]+/g, " ")
     .trim()
-    .replace(/\\s+/g, " ");
+    .replace(/\s+/g, " ");
 }
 
 function questionTokens(value) {
   const stopWords = new Set(["what","which","when","where","who","why","how","does","do","did","is","are","was","were","the","a","an","of","to","in","on","for","and","or","from","with","about","according","following","this","that","these","those","can","could","would","should"]);
-  return new Set(normalizeQuestionText(value).split(/\\s+/).filter(word => word.length > 2 && !stopWords.has(word)));
+  return new Set(normalizeQuestionText(value).split(/\s+/).filter(word => word.length > 2 && !stopWords.has(word)));
 }
 
 function areQuestionsTooSimilar(left, right) {
@@ -62,7 +62,8 @@ function areQuestionsTooSimilar(left, right) {
   for (const word of a) if (b.has(word)) overlap++;
   const similarity = overlap / (a.size + b.size - overlap);
   const containment = overlap / Math.min(a.size, b.size);
-  return similarity >= 0.6 || (containment >= 0.8 && overlap >= 4);
+  // Reject only strong lexical matches; lower thresholds caused false positives.
+  return similarity >= 0.8 || (containment >= 0.9 && overlap >= 5);
 }
 
 function assertQuestionVariety(questions, previousQuestions = []) {
@@ -153,7 +154,7 @@ ${reviewerText.slice(0, 8000)}
   const raw = provider === "groq" ? payload?.choices?.[0]?.message?.content || "" : (payload?.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("");
 
   let parsed;
-  const cleanedRaw = raw.replace(/^\\s*```(?:json)?\\s*/i, "").replace(/```\\s*$/i, "").trim();
+  const cleanedRaw = raw.replace(/^\s*```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
   try {
     parsed = JSON.parse(cleanedRaw);
   } catch {
