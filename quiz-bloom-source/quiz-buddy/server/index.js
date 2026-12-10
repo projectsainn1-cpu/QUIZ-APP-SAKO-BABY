@@ -68,28 +68,38 @@ function areQuestionsTooSimilar(left, right) {
   return similarity >= 0.92 || (containment >= 0.96 && overlap >= 7);
 }
 
-function assertQuestionVariety(questions, previousQuestions = [], maxAllowedDuplicates = 3) {
+function assertQuestionVariety(questions, previousQuestions = [], maxAllowedRephrases = 3) {
   const accepted = previousQuestions.map(item => typeof item === "string" ? item : item?.question).filter(Boolean);
   const uniqueQuestions = [];
-  let duplicateCount = 0;
+  let exactDuplicateCount = 0;
+  let rephrasedCount = 0;
 
   for (const item of questions) {
-    const duplicate = accepted.find(previous => areQuestionsTooSimilar(item.question, previous));
-    if (duplicate) {
-      duplicateCount++;
+    const normalized = normalizeQuestionText(item.question);
+    const exactDuplicate = accepted.some(previous => normalizeQuestionText(previous) === normalized);
+    if (exactDuplicate) {
+      exactDuplicateCount++;
       continue;
     }
+
+    const rephrasedDuplicate = accepted.some(previous => areQuestionsTooSimilar(item.question, previous));
+    if (rephrasedDuplicate) {
+      rephrasedCount++;
+      if (rephrasedCount > maxAllowedRephrases) continue;
+    }
+
     accepted.push(item.question);
     uniqueQuestions.push(item);
   }
 
-  if (duplicateCount > maxAllowedDuplicates) {
+  if (exactDuplicateCount > 0 || rephrasedCount > maxAllowedRephrases) {
     const error = new Error("Repeated or rephrased question detected.");
     error.partialQuestions = uniqueQuestions;
-    error.duplicateCount = duplicateCount;
+    error.duplicateCount = rephrasedCount;
+    error.exactDuplicateCount = exactDuplicateCount;
     throw error;
   }
-  return duplicateCount;
+  return rephrasedCount;
 }
 
 
