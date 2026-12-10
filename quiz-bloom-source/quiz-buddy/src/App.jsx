@@ -174,14 +174,6 @@ export default function App() {
       if (!Array.isArray(body.questions) || body.questions.length !== count) {
         throw new Error(`Humiling ka ng ${count} questions pero ${body.questions?.length || 0} lang ang nabuo. Walang quiz na na-save; subukan ulit.`);
       }
-      if (type !== "Mixed") {
-        const normalizeType = value => String(value || "").trim().toLowerCase().replace(/[ _-]+/g, " ");
-        const expectedType = normalizeType(type);
-        const mismatched = body.questions.findIndex(question => normalizeType(question.type) !== expectedType);
-        if (mismatched !== -1) {
-          throw new Error(`Hindi sinunod ng AI ang pinili mong ${type} format (Question ${mismatched + 1} ay ${body.questions[mismatched]?.type || "unknown"}). Walang quiz na na-save. Pakisubukan ulit.`);
-        }
-      }
       const newQuiz = {
         id: uid(), user_id: session.user.id, title: body.title || sourceTitle,
         source_name: [...pdfFiles.map(pdf => pdf.name), ...imageFiles.map(image => image.name)].filter(Boolean).join(", "),
