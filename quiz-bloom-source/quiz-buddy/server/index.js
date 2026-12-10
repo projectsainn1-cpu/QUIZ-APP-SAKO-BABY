@@ -36,23 +36,37 @@ app.get("/api/ai-status", (_req, res) => {
 
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
+function normalizeQuestionText(value) {
+  return String(value || "")
+    .toLowerCase()
+    .normalize("NFKC")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .replace(/\\s+/g, " ");
+}
+
 function questionTokens(value) {
-  const stopWords = new Set(["what","which","when","where","who","why","how","does","do","did","is","are","was","were","the","a","an","of","to","in","on","for","and","or","from","with","about","according","following","following"]);
-  return new Set(String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").split(/\\s+/).filter(word => word.length > 2 && !stopWords.has(word)));
+  const stopWords = new Set(["what","which","when","where","who","why","how","does","do","did","is","are","was","were","the","a","an","of","to","in","on","for","and","or","from","with","about","according","following","this","that","these","those","can","could","would","should"]);
+  return new Set(normalizeQuestionText(value).split(/\\s+/).filter(word => word.length > 2 && !stopWords.has(word)));
 }
 
 function areQuestionsTooSimilar(left, right) {
-  const a = questionTokens(left), b = questionTokens(right);
+  const normalizedLeft = normalizeQuestionText(left);
+  const normalizedRight = normalizeQuestionText(right);
+  if (!normalizedLeft || !normalizedRight) return false;
+  if (normalizedLeft === normalizedRight) return true;
+
+  const a = questionTokens(normalizedLeft), b = questionTokens(normalizedRight);
   if (!a.size || !b.size) return false;
   let overlap = 0;
   for (const word of a) if (b.has(word)) overlap++;
   const similarity = overlap / (a.size + b.size - overlap);
   const containment = overlap / Math.min(a.size, b.size);
-  return similarity >= 0.52 || (containment >= 0.78 && overlap >= 4);
+  return similarity >= 0.6 || (containment >= 0.8 && overlap >= 4);
 }
 
 function assertQuestionVariety(questions, previousQuestions = []) {
-  const accepted = [...previousQuestions];
+  const accepted = previousQuestions.map(item => typeof item === "string" ? item : item?.question).filter(Boolean);
   for (const item of questions) {
     const duplicate = accepted.find(previous => areQuestionsTooSimilar(item.question, previous));
     if (duplicate) throw new Error("Repeated or rephrased question detected. Each question must test a different fact, concept, skill, or reasoning task.");
@@ -202,7 +216,7 @@ ${reviewerText.slice(0, 8000)}
     return { type: generatedType, learningTarget, question, choices, answer, explanation };
   });
 
-  assertQuestionVariety(questions.map(q => ({ question: q.learningTarget + " " + q.question + " " + q.answer })), previousQuestions);
+  assertQuestionVariety(questions.map(q => ({ question: q.question })), previousQuestions);
 
   if (questions.length !== batchCount) {
     const error = new Error(`${provider === "groq" ? "Groq" : "Gemini"} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
