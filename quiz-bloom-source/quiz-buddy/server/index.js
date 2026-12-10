@@ -68,10 +68,25 @@ function areQuestionsTooSimilar(left, right) {
 
 function assertQuestionVariety(questions, previousQuestions = []) {
   const accepted = previousQuestions.map(item => typeof item === "string" ? item : item?.question).filter(Boolean);
+  const uniqueQuestions = [];
+  let duplicateCount = 0;
+
   for (const item of questions) {
     const duplicate = accepted.find(previous => areQuestionsTooSimilar(item.question, previous));
-    if (duplicate) throw new Error("Repeated or rephrased question detected. Each question must test a different fact, concept, skill, or reasoning task.");
+    if (duplicate) {
+      duplicateCount++;
+      continue;
+    }
     accepted.push(item.question);
+    uniqueQuestions.push(item);
+  }
+
+  if (duplicateCount > 0) {
+    const error = new Error("Repeated or rephrased question detected.");
+    // Keep valid questions and ask the provider only for replacements.
+    error.partialQuestions = uniqueQuestions;
+    error.duplicateCount = duplicateCount;
+    throw error;
   }
 }
 
@@ -237,9 +252,11 @@ async function requestWithRetry(options) {
   const maxTransientRetries = 2;
   const maxFormatRetries = 1;
   const maxPartialRetries = 2;
+  const maxVarietyRetries = 5;
   let transientRetries = 0;
   let formatRetries = 0;
   let partialRetries = 0;
+  let varietyRetries = 0;
   let formatCorrection = "";
   let fallbackAttempted = false;
   let collectedQuestions = [];
@@ -298,10 +315,29 @@ async function requestWithRetry(options) {
       }
 
       const varietyError = /Repeated or rephrased question detected/i.test(error.message || "");
-      if (varietyError && formatRetries < maxFormatRetries) {
-        formatRetries += 1;
-        formatCorrection = "\nIMPORTANT: Your previous batch repeated or paraphrased an earlier question. Generate an entirely different batch testing different facts, concepts, or reasoning tasks. Do not change only wording, names, numbers, or question type.\n";
+      if (varietyError && varietyRetries < maxVarietyRetries) {
+        const uniqueQuestions = Array.isArray(error.partialQuestions) ? error.partialQuestions : [];
+        const missingCount = options.batchCount - uniqueQuestions.length;
+        if (uniqueQuestions.length > 0) {
+          collectedQuestions.push(...uniqueQuestions);
+          collectedTitle = collectedTitle || String(options.title || "");
+          options = {
+            ...options,
+            batchCount: missingCount,
+            previousQuestions: [...options.previousQuestions, ...uniqueQuestions.map(q => q.question)]
+          };
+        }
+        varietyRetries += 1;
+        formatCorrection = `\nIMPORTANT REPLACEMENT REQUEST (attempt ${varietyRetries} of ${maxVarietyRetries}): Your previous response contained ${error.duplicateCount || "one or more"} duplicate/rephrased question(s). ${uniqueQuestions.length > 0 ? `Keep the ${uniqueQuestions.length} valid question(s) already accepted; generate EXACTLY ${missingCount} NEW replacement question(s).` : `Regenerate the requested ${options.batchCount} question(s) with entirely different learning targets.`} Do not repeat, paraphrase, reverse, or lightly modify any earlier question. Test different facts, concepts, skills, or reasoning tasks supported by the reviewer. Return a complete JSON object with the requested question format.\n`;
+        transientRetries = 0;
+        formatRetries = 0;
+        console.warn(`${options.provider} (${options.model}) detected duplicate questions; requesting ${missingCount} replacement question(s), attempt ${varietyRetries} of ${maxVarietyRetries}.`);
         continue;
+      }
+      if (varietyError) {
+        const incomplete = new Error("Hindi pa makabuo ng sapat na magkakaibang questions matapos ang ilang replacement attempts. Pakisubukan ulit o magdagdag ng reviewer content.");
+        incomplete.status = 502;
+        throw incomplete;
       }
 
       const retryable = [408, 429, 500, 502, 503, 504].includes(error.status);
