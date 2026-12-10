@@ -197,8 +197,7 @@ ${getReviewerExcerpt(reviewerText, 14000)}
   let parsed;
   const cleanedRaw = raw.replace(/^\s*```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
   try {
-    parsed = JSON.parse(cleanedRaw);
-  } catch {
+    parsed = JSON.parse(cleanedRaw);  } catch {
     const error = new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned incomplete or invalid JSON. Please try again.`);
     error.code = "INVALID_JSON_RESPONSE";
     throw error;
@@ -318,7 +317,16 @@ async function requestWithRetry(options) {
           previousQuestions: [...options.previousQuestions, ...validQuestions.map(q => q.question)]
         };
         invalidItemRefills++;
-        const selectedFormatRules = options.type === "Multiple Choice"\n          ? "Each replacement must be Multiple Choice with exactly four distinct choices, and the answer must exactly match one of those choices."\n          : options.type === "Identification"\n            ? "Each replacement must be Identification, with one clear expected answer and no multiple-choice options."\n            : options.type === "True/False"\n              ? "Each replacement must be True/False, with the answer exactly True or False and the two choices True and False."\n              : "The selected format is Mixed. Each replacement must explicitly declare one supported type (Multiple Choice, Identification, or True/False) and satisfy that type\u2019s complete answer-format rules.";\n        formatCorrection = `\\nIMPORTANT: ${validQuestions.length} valid question(s) from the previous batch have been kept. Generate EXACTLY ${missingCount} replacement question(s). The selected format is "${options.type}". ${selectedFormatRules} Do not repeat or rephrase any accepted question. Return complete valid JSON only.\\n`;
+        const selectedFormatRules = options.type === "Multiple Choice"
+          ? "Each replacement must be Multiple Choice with exactly four distinct choices, and the answer must exactly match one of those choices."
+          : options.type === "Identification"
+            ? "Each replacement must be Identification, with one clear expected answer and no multiple-choice options."
+            : options.type === "True/False"
+              ? "Each replacement must be True/False, with the answer exactly True or False and the two choices True and False."
+              : "The selected format is Mixed. Each replacement must explicitly declare one supported type (Multiple Choice, Identification, or True/False) and satisfy that type's complete answer-format rules.";
+        formatCorrection = `
+IMPORTANT: ${validQuestions.length} valid question(s) from the previous batch have been kept. Generate EXACTLY ${missingCount} replacement question(s). The selected format is "${options.type}". ${selectedFormatRules} Do not repeat or rephrase any accepted question. Return complete valid JSON only.
+`;
         transientRetries = 0;
         formatRetries = 0;
         console.warn(`${options.provider} rejected ${error.rejectedReasons?.length || 0} invalid item(s); keeping ${validQuestions.length} valid and requesting ${missingCount} replacements (attempt ${invalidItemRefills}/${maxInvalidItemRefills}).`);
@@ -397,7 +405,6 @@ async function requestWithRetry(options) {
         incomplete.status = 502;
         throw incomplete;
       }
-
       const retryable = [408, 429, 500, 502, 503, 504].includes(error.status);
       if (!retryable || transientRetries >= maxTransientRetries) {
         // Only fail over to Groq after Gemini's bounded retries on HTTP 503.
@@ -597,8 +604,7 @@ app.post("/api/code-quiz/generate", async (req, res) => {
       let total = 0;
       for (const image of images) {
         if (!image || !["image/jpeg", "image/png", "image/webp"].includes(image.mimeType) || typeof image.data !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) return res.status(400).json({ error: "Only valid JPG, PNG, and WEBP images are supported." });
-        const bytes = Math.floor(image.data.length * 3 / 4);
-        if (bytes > 5 * 1024 * 1024) return res.status(400).json({ error: "Maximum 5 MB per picture." });
+        const bytes = Math.floor(image.data.length * 3 / 4);        if (bytes > 5 * 1024 * 1024) return res.status(400).json({ error: "Maximum 5 MB per picture." });
         total += bytes;
       }
       if (total > 20 * 1024 * 1024) return res.status(400).json({ error: "Maximum combined picture size is 20 MB." });
