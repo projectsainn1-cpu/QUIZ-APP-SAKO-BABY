@@ -33,8 +33,10 @@ export default function App() {
   const [revealed, setRevealed] = useState(false);
   const [answers, setAnswers] = useState([]);
   const [finished, setFinished] = useState(false);
+  const [savingAttempt, setSavingAttempt] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const cloudRefreshStarted = useRef(false);
+  const finishInProgressRef = useRef(false);
 
   useEffect(() => {
     const on = () => {
@@ -259,7 +261,9 @@ export default function App() {
 
   function startQuiz(quiz) {
     setActiveQuiz({ ...quiz, quiz_mode: quiz.quiz_mode || (quiz.questions?.some(q => q.codeQuiz) ? "code" : undefined) }); setQuestionIndex(0); setSelected(""); setRevealed(false);
-    setAnswers([]); setFinished(false); setTab("take");
+    setAnswers([]); setFinished(false); setSavingAttempt(false);
+    finishInProgressRef.current = false;
+    setTab("take");
   }
 
   async function submitAnswer() {
@@ -326,19 +330,31 @@ export default function App() {
   }
 
   async function finishQuiz() {
-    const score = answers.filter(a => a.is_correct).length;
-    const attempt = {
-      id: uid(), quiz_id: activeQuiz.id, user_id: session.user.id,
-      score, total: activeQuiz.questions.length, answers, completed_at: new Date().toISOString()
-    };
-    await saveLocalAttempt(attempt);
-    setAttempts(prev => [attempt, ...prev]);
-    if (navigator.onLine && supabase) {
-      const { error } = await supabase.from("attempts").insert(attempt);
-      if (!error) await markAttemptSynced(attempt.id);
+    // Set synchronously before any await so rapid clicks/renders cannot save twice.
+    if (finishInProgressRef.current || finished) return;
+    finishInProgressRef.current = true;
+    setSavingAttempt(true);
+    try {
+      const score = answers.filter(a => a.is_correct === true).length;
+      const attempt = {
+        id: uid(), quiz_id: activeQuiz.id, user_id: session.user.id,
+        score, total: activeQuiz.questions.length, answers, completed_at: new Date().toISOString()
+      };
+      await saveLocalAttempt(attempt);
+      setAttempts(prev => prev.some(item => item.id === attempt.id) ? prev : [attempt, ...prev]);
+      if (navigator.onLine && supabase) {
+        const { error } = await supabase.from("attempts").insert(attempt);
+        if (!error || error.code === "23505") await markAttemptSynced(attempt.id);
+        else console.warn("Attempt saved locally; cloud sync will retry", error);
+      }
+      setFinished(true);
+      setTab("result");
+    } catch (error) {
+      finishInProgressRef.current = false;
+      setNotice(error?.message || "Hindi na-save ang quiz attempt. Pakisubukan ulit.");
+    } finally {
+      setSavingAttempt(false);
     }
-    setFinished(true);
-    setTab("result");
   }
 
   const currentQuestion = activeQuiz?.questions?.[questionIndex];
@@ -461,7 +477,7 @@ export default function App() {
               
             </div>}
           {revealed && <div className={`feedback ${currentAnswer?.grading_status==="pending"?"pending":currentAnswer?.is_correct?"good":"bad"}`}><strong>{currentAnswer?.grading_status==="pending"?"Needs review":currentAnswer?.is_correct?"Correct! ✨":"Not quite!"}</strong>{currentAnswer?.grading_status!=="pending" && <p>Correct answer: <b>{currentQuestion.answer}</b></p>}<p>{currentAnswer?.explanation || currentQuestion.explanation}</p>{currentAnswer?.grading_status==="pending" && <button className="secondary" disabled={loading} onClick={retryPendingAnswer}>{loading?"Retrying...":"Retry AI grading"}</button>}</div>}
-          {!revealed ? <button className="primary" disabled={!selected.trim() || loading} onClick={submitAnswer}>{loading?"Checking answer...":"Submit answer"}</button> : <button className="primary" onClick={nextQuestion}>{questionIndex+1===activeQuiz.questions.length?"See results":"Next question →"}</button>}
+          {!revealed ? <button className="primary" disabled={!selected.trim() || loading} onClick={submitAnswer}>{loading?"Checking answer...":"Submit answer"}</button> : <button className="primary" disabled={savingAttempt} onClick={nextQuestion}>{savingAttempt?"Saving result...":questionIndex+1===activeQuiz.questions.length?"See results":"Next question →"}</button>}
         </section>}
 
         {tab==="result" && activeQuiz && <section className="panel result-panel stack">
