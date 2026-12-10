@@ -225,8 +225,9 @@ ${getReviewerExcerpt(reviewerText, 14000)}
     const generatedType = supportedTypes.includes(rawType) ? rawType : (type === "Mixed" ? "" : type);
     if (!generatedType) throw new Error(`Gemini returned an invalid or missing question type at position ${index + 1}.`);
     const question = String(q.question || "").trim();
-    const choices = Array.isArray(q.choices) ? q.choices.map(choice => String(choice).trim()).filter(Boolean).slice(0, 4) : [];
-    const answer = String(q.answer || "").trim();
+    const rawChoices = Array.isArray(q.choices) ? q.choices : Array.isArray(q.options) ? q.options : [];
+    const choices = rawChoices.map(choice => String(choice).trim()).filter(Boolean).slice(0, 4);
+    const answer = String(q.answer ?? q.correctAnswer ?? q.correct_answer ?? "").trim();
     const explanation = String(q.explanation || "").trim();
     const learningTarget = String(q.learningTarget || question).trim();
 
