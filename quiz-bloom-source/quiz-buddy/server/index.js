@@ -220,46 +220,49 @@ ${getReviewerExcerpt(reviewerText, 14000)}
   }
 
   const supportedTypes = ["Multiple Choice", "Identification", "True/False"];
-  const questions = parsed.questions.map((q, index) => {
-    const rawType = String(q.type || "").trim();
-    const generatedType = supportedTypes.includes(rawType) ? rawType : (type === "Mixed" ? "" : type);
-    if (!generatedType) throw new Error(`Gemini returned an invalid or missing question type at position ${index + 1}.`);
-    const question = String(q.question || "").trim();
-    const rawChoices = Array.isArray(q.choices) ? q.choices : Array.isArray(q.options) ? q.options : [];
-    const choices = rawChoices.map(choice => String(choice).trim()).filter(Boolean).slice(0, 4);
-    const answer = String(q.answer ?? q.correctAnswer ?? q.correct_answer ?? "").trim();
-    const explanation = String(q.explanation || "").trim();
-    const learningTarget = String(q.learningTarget || question).trim();
+  const questions = [];
+  const rejectedReasons = [];
+  parsed.questions.forEach((q, index) => {
+    try {
+      const rawType = String(q.type || "").trim();
+      const generatedType = supportedTypes.includes(rawType) ? rawType : (type === "Mixed" ? "" : type);
+      if (!generatedType) throw new Error("missing or unsupported question type");
+      if (type !== "Mixed" && generatedType !== type) throw new Error(`wrong type: ${generatedType}`);
 
-    // A specifically requested format is a strict contract, not a suggestion.
-    if (type !== "Mixed" && generatedType !== type) {
-      throw new Error(`Gemini returned ${generatedType} for question ${index + 1}; requested format was ${type}.`);
-    }
+      const question = String(q.question || "").trim();
+      const rawChoices = Array.isArray(q.choices) ? q.choices : Array.isArray(q.options) ? q.options : [];
+      const choices = rawChoices.map(choice => typeof choice === "string" ? choice.trim() : String(choice?.text ?? choice?.label ?? choice?.value ?? "").trim()).filter(Boolean).slice(0, 4);
+      const answer = String(q.answer ?? q.correctAnswer ?? q.correct_answer ?? "").trim();
+      const explanation = String(q.explanation || "").trim();
+      const learningTarget = String(q.learningTarget || question).trim();
+      if (!question || !answer) throw new Error("missing question text or answer");
 
-    if (!question || !answer) {
-      const missingFields = [!question && "question", !answer && "answer"].filter(Boolean).join(" and ");
-      const error = new Error(`${provider === "groq" ? "Groq" : "Gemini"} returned an incomplete question at position ${index + 1}: missing ${missingFields}.`);
-      error.code = "INCOMPLETE_QUESTION_CONTENT";
-      throw error;
-    }
-
-    if (generatedType === "Multiple Choice") {
-      if (choices.length !== 4 || !choices.includes(answer)) {
-        throw new Error(`Gemini returned an invalid Multiple Choice question. Each one must have exactly 4 choices and the answer must match one choice.`);
+      if (generatedType === "Multiple Choice") {
+        if (choices.length !== 4 || new Set(choices.map(choice => normalizeQuestionText(choice))).size !== 4 || !choices.some(choice => normalizeQuestionText(choice) === normalizeQuestionText(answer))) {
+          throw new Error("invalid MCQ choices or answer");
+        }
+      } else if (generatedType === "Identification") {
+        if (choices.length > 0) throw new Error("Identification question unexpectedly contains choices");
+      } else if (generatedType === "True/False") {
+        const normalizedChoices = choices.map(choice => choice.toLowerCase());
+        if (choices.length !== 2 || normalizedChoices[0] !== "true" || normalizedChoices[1] !== "false" || !["true", "false"].includes(answer.toLowerCase())) {
+          throw new Error("invalid True/False choices or answer");
+        }
       }
-    } else if (generatedType === "Identification") {
-      if (choices.length > 0) {
-        throw new Error(`Gemini returned choices for an Identification question.`);
-      }
-    } else if (generatedType === "True/False") {
-      const normalizedChoices = choices.map(choice => choice.toLowerCase());
-      if (choices.length !== 2 || normalizedChoices[0] !== "true" || normalizedChoices[1] !== "false" || !["true", "false"].includes(answer.toLowerCase())) {
-        throw new Error(`Gemini returned an invalid True/False question.`);
-      }
+      questions.push({ type: generatedType, learningTarget, question, choices, answer, explanation });
+    } catch (itemError) {
+      rejectedReasons.push(`Q${index + 1}: ${itemError.message}`);
     }
-
-    return { type: generatedType, learningTarget, question, choices, answer, explanation };
   });
+
+  if (questions.length !== batchCount) {
+    const error = new Error(`Only ${questions.length} of ${batchCount} questions passed validation; ${rejectedReasons.length} item(s) need replacement.`);
+    error.code = "INVALID_QUESTION_BATCH_ITEMS";
+    error.partialQuestions = questions;
+    error.partialTitle = String(parsed.title || title || "New Quiz");
+    error.rejectedReasons = rejectedReasons;
+    throw error;
+  }
 
   const duplicateCount = assertQuestionVariety(questions.map(q => ({ question: q.question })), previousQuestions, maxAllowedDuplicates);
 
@@ -283,6 +286,8 @@ async function requestWithRetry(options) {
   const maxFormatRetries = 1;
   const maxPartialRetries = 2;
   const maxVarietyRetries = 5;
+  const maxInvalidItemRefills = 12;
+  let invalidItemRefills = 0;
   let transientRetries = 0;
   let formatRetries = 0;
   let partialRetries = 0;
@@ -300,6 +305,26 @@ async function requestWithRetry(options) {
         ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions], duplicateCount: batch.duplicateCount || 0 }
         : batch;
     } catch (error) {
+      if (error.code === "INVALID_QUESTION_BATCH_ITEMS" && invalidItemRefills < maxInvalidItemRefills) {
+        const validQuestions = Array.isArray(error.partialQuestions) ? error.partialQuestions : [];
+        const missingCount = options.batchCount - validQuestions.length;
+        if (validQuestions.length > 0) {
+          collectedQuestions.push(...validQuestions);
+          collectedTitle = collectedTitle || error.partialTitle || String(options.title || "");
+        }
+        options = {
+          ...options,
+          batchCount: missingCount,
+          previousQuestions: [...options.previousQuestions, ...validQuestions.map(q => q.question)]
+        };
+        invalidItemRefills++;
+        const selectedFormatRules = options.type === "Multiple Choice"\n          ? "Each replacement must be Multiple Choice with exactly four distinct choices, and the answer must exactly match one of those choices."\n          : options.type === "Identification"\n            ? "Each replacement must be Identification, with one clear expected answer and no multiple-choice options."\n            : options.type === "True/False"\n              ? "Each replacement must be True/False, with the answer exactly True or False and the two choices True and False."\n              : "The selected format is Mixed. Each replacement must explicitly declare one supported type (Multiple Choice, Identification, or True/False) and satisfy that type\u2019s complete answer-format rules.";\n        formatCorrection = `\\nIMPORTANT: ${validQuestions.length} valid question(s) from the previous batch have been kept. Generate EXACTLY ${missingCount} replacement question(s). The selected format is "${options.type}". ${selectedFormatRules} Do not repeat or rephrase any accepted question. Return complete valid JSON only.\\n`;
+        transientRetries = 0;
+        formatRetries = 0;
+        console.warn(`${options.provider} rejected ${error.rejectedReasons?.length || 0} invalid item(s); keeping ${validQuestions.length} valid and requesting ${missingCount} replacements (attempt ${invalidItemRefills}/${maxInvalidItemRefills}).`);
+        continue;
+      }
+
       if (["INVALID_JSON_RESPONSE", "INVALID_QUESTION_LIST", "PROVIDER_JSON_VALIDATION"].includes(error.code) && formatRetries < maxFormatRetries) {
         formatRetries += 1;
         formatCorrection = error.code === "INVALID_QUESTION_LIST"
