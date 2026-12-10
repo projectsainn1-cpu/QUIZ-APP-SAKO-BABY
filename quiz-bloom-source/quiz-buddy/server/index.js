@@ -68,27 +68,38 @@ function areQuestionsTooSimilar(left, right) {
   return similarity >= 0.92 || (containment >= 0.96 && overlap >= 7);
 }
 
-function assertQuestionVariety(questions, previousQuestions = []) {
+function assertQuestionVariety(questions, previousQuestions = [], maxAllowedRephrases = 3) {
   const accepted = previousQuestions.map(item => typeof item === "string" ? item : item?.question).filter(Boolean);
   const uniqueQuestions = [];
-  let duplicateCount = 0;
+  let exactDuplicateCount = 0;
+  let rephrasedCount = 0;
 
   for (const item of questions) {
-    const duplicate = accepted.find(previous => areQuestionsTooSimilar(item.question, previous));
-    if (duplicate) {
-      duplicateCount++;
+    const normalized = normalizeQuestionText(item.question);
+    const exactDuplicate = accepted.some(previous => normalizeQuestionText(previous) === normalized);
+    if (exactDuplicate) {
+      exactDuplicateCount++;
       continue;
     }
+
+    const rephrasedDuplicate = accepted.some(previous => areQuestionsTooSimilar(item.question, previous));
+    if (rephrasedDuplicate) {
+      rephrasedCount++;
+      if (rephrasedCount > maxAllowedRephrases) continue;
+    }
+
     accepted.push(item.question);
     uniqueQuestions.push(item);
   }
 
-  if (duplicateCount > 0) {
+  if (exactDuplicateCount > 0 || rephrasedCount > maxAllowedRephrases) {
     const error = new Error("Repeated or rephrased question detected.");
     error.partialQuestions = uniqueQuestions;
-    error.duplicateCount = duplicateCount;
+    error.duplicateCount = rephrasedCount;
+    error.exactDuplicateCount = exactDuplicateCount;
     throw error;
   }
+  return rephrasedCount;
 }
 
 
@@ -113,7 +124,7 @@ function getReviewerExcerpt(source, maxChars = 14000) {
   return segments.join(marker);
 }
 
-async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions, formatCorrection = "" }) {
+async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions, formatCorrection = "", maxAllowedDuplicates = 3 }) {
   const recentPrevious = previousQuestions.slice(-10).map(q => String(q).slice(0, 120));
   const previous = recentPrevious.length
     ? `\nDo not repeat or closely paraphrase these recent questions already generated:\n${recentPrevious.map((q, i) => `${i + 1}. ${q}`).join("\n")}\n`
@@ -249,7 +260,7 @@ ${getReviewerExcerpt(reviewerText, 14000)}
     return { type: generatedType, learningTarget, question, choices, answer, explanation };
   });
 
-  assertQuestionVariety(questions.map(q => ({ question: q.question })), previousQuestions);
+  const duplicateCount = assertQuestionVariety(questions.map(q => ({ question: q.question })), previousQuestions, maxAllowedDuplicates);
 
   if (questions.length !== batchCount) {
     const error = new Error(`${provider === "groq" ? "Groq" : "Gemini"} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
@@ -261,7 +272,8 @@ ${getReviewerExcerpt(reviewerText, 14000)}
 
   return {
     title: String(parsed.title || title || "New Quiz"),
-    questions
+    questions,
+    duplicateCount
   };
 }
 
@@ -284,7 +296,7 @@ async function requestWithRetry(options) {
     try {
       const batch = await requestQuestionBatch({ ...options, formatCorrection });
       return collectedQuestions.length
-        ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions] }
+        ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions], duplicateCount: batch.duplicateCount || 0 }
         : batch;
     } catch (error) {
       if (["INVALID_JSON_RESPONSE", "INVALID_QUESTION_LIST", "PROVIDER_JSON_VALIDATION"].includes(error.code) && formatRetries < maxFormatRetries) {
@@ -462,6 +474,7 @@ app.post("/api/generate", async (req, res) => {
     const batchSize = 5;
     const allQuestions = [];
     let quizTitle = String(title || "New Quiz");
+    let acceptedRephrasedCount = 0;
 
     for (let offset = 0; offset < requestedCount; offset += batchSize) {
       const batchCount = Math.min(batchSize, requestedCount - offset);
@@ -470,13 +483,15 @@ app.post("/api/generate", async (req, res) => {
         type,
         title,
         batchCount,
-        previousQuestions: allQuestions.map(q => q.question)
+        previousQuestions: allQuestions.map(q => q.question),
+        maxAllowedDuplicates: Math.max(0, 3 - acceptedRephrasedCount)
       };
 
       const batch = await requestWithRetry({ ...batchOptions, ...providerConfig });
 
       if (offset === 0) quizTitle = batch.title;
       allQuestions.push(...batch.questions);
+      acceptedRephrasedCount += Number(batch.duplicateCount || 0);
     }
 
     const questions = allQuestions.map((q, i) => ({

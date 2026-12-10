@@ -334,6 +334,11 @@ export default function App() {
   }
 
   const currentQuestion = activeQuiz?.questions?.[questionIndex];
+  const currentChoices = Array.isArray(currentQuestion?.choices) ? currentQuestion.choices.filter(choice => String(choice || "").trim()) : [];
+  const isMultipleChoice = currentQuestion?.type === "Multiple Choice" || currentQuestion?.responseMode === "mcq";
+  const hasValidMultipleChoice = currentChoices.length === 4 && new Set(currentChoices.map(choice => normalize(choice))).size === 4 && currentChoices.some(choice => normalize(choice) === normalize(currentQuestion?.answer));
+  const hasValidTrueFalse = currentQuestion?.type !== "True/False" || (currentChoices.length === 2 && normalize(currentChoices[0]) === "true" && normalize(currentChoices[1]) === "false" && ["true", "false"].includes(normalize(currentQuestion?.answer)));
+  const isTypedResponse = currentQuestion?.responseMode === "typed" || currentQuestion?.type === "Identification" || (!currentChoices.length && currentQuestion?.type !== "True/False") || (isMultipleChoice && !hasValidMultipleChoice) || !hasValidTrueFalse;
   const currentAnswer = answers[answers.length - 1];
   const stats = useMemo(() => {
     const byQuiz = {};
@@ -438,10 +443,10 @@ export default function App() {
           <h2 className="question-text">{currentQuestion.question}</h2>
           {currentQuestion.codeSnippet && <pre className="code-snippet"><code>{currentQuestion.codeSnippet}</code></pre>}
           {currentQuestion.diagram && <DiagramView diagram={currentQuestion.diagram}/>}
-          {currentQuestion.responseMode==="typed" || currentQuestion.type==="Identification" ? <textarea className="answer-input code-answer" value={selected} onChange={e=>setSelected(e.target.value)} disabled={revealed} placeholder={currentQuestion.type==="Code Completion"?"Type the missing/next C code here...":"Type your answer here..."}/> :
+          {isTypedResponse ? <><textarea className="answer-input code-answer" value={selected} onChange={e=>setSelected(e.target.value)} disabled={revealed} placeholder={currentQuestion.type==="Code Completion"?"Type the missing/next C code here...":"Type your answer here..."}/>{isMultipleChoice && !hasValidMultipleChoice && <p className="notice">Kulang o invalid ang choices ng tanong na ito. Puwede mong ilagay ang sagot sa text field.</p>}{currentQuestion.type==="True/False" && !hasValidTrueFalse && <p className="notice">Invalid ang True/False options. Ilagay ang sagot sa text field.</p>}</> :
             <div className="choices">
-              {(currentQuestion.choices?.length ? currentQuestion.choices : currentQuestion.type==="True/False" ? ["True","False"] : []).map(choice=><button key={choice} disabled={revealed} className={`choice ${selected===choice?"chosen":""} ${revealed && normalize(choice)===normalize(currentQuestion.answer)?"correct":""} ${revealed && selected===choice && !currentAnswer?.is_correct?"wrong":""}`} onClick={()=>setSelected(choice)}>{choice}</button>)}
-              {currentQuestion.type==="Multiple Choice" && (!Array.isArray(currentQuestion.choices) || currentQuestion.choices.length!==4) && <p className="notice">Invalid MCQ data: walang apat na choices ang tanong na ito. Hindi ito papalitan ng True/False choices.</p>}
+              {(currentChoices.length ? currentChoices : currentQuestion.type==="True/False" ? ["True","False"] : []).map(choice=><button key={choice} disabled={revealed} className={`choice ${selected===choice?"chosen":""} ${revealed && normalize(choice)===normalize(currentQuestion.answer)?"correct":""} ${revealed && selected===choice && !currentAnswer?.is_correct?"wrong":""}`} onClick={()=>setSelected(choice)}>{choice}</button>)}
+              
             </div>}
           {revealed && <div className={`feedback ${currentAnswer?.grading_status==="pending"?"pending":currentAnswer?.is_correct?"good":"bad"}`}><strong>{currentAnswer?.grading_status==="pending"?"Needs review":currentAnswer?.is_correct?"Correct! ✨":"Not quite!"}</strong>{currentAnswer?.grading_status!=="pending" && <p>Correct answer: <b>{currentQuestion.answer}</b></p>}<p>{currentAnswer?.explanation || currentQuestion.explanation}</p>{currentAnswer?.grading_status==="pending" && <button className="secondary" disabled={loading} onClick={retryPendingAnswer}>{loading?"Retrying...":"Retry AI grading"}</button>}</div>}
           {!revealed ? <button className="primary" disabled={!selected.trim() || loading} onClick={submitAnswer}>{loading?"Checking answer...":"Submit answer"}</button> : <button className="primary" onClick={nextQuestion}>{questionIndex+1===activeQuiz.questions.length?"See results":"Next question →"}</button>}
