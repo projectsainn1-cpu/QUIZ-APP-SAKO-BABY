@@ -30,7 +30,7 @@ app.get("/api/ai-status", (_req, res) => {
       configuredCount: geminiKeys.filter(key => key.configured).length,
       note: "Additional key slots are reported for configuration visibility only. They are not automatically rotated to bypass provider quotas or rate limits."
     },
-    provider: "gemini"
+    provider: process.env.GROQ_API_KEY ? "groq" : "gemini"
   });
 });
 
@@ -125,9 +125,12 @@ function getReviewerExcerpt(source, maxChars = 14000) {
 }
 
 async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions, formatCorrection = "", maxAllowedDuplicates = 3 }) {
-  const recentPrevious = previousQuestions.slice(-10).map(q => String(q).slice(0, 120));
-  const previous = recentPrevious.length
-    ? `\nDo not repeat or closely paraphrase these recent questions already generated:\n${recentPrevious.map((q, i) => `${i + 1}. ${q}`).join("\n")}\n`
+  const previous = previousQuestions.length
+    ? `\nALL QUESTIONS ALREADY ACCEPTED IN THIS QUIZ (avoid their facts, learning targets, and wording):\n${previousQuestions.map((item, i) => {
+        const question = typeof item === "string" ? item : item?.question || "";
+        const target = typeof item === "string" ? "" : item?.learningTarget || "";
+        return `${i + 1}. ${target ? "[" + String(target).slice(0, 100) + "] " : ""}${String(question).slice(0, 220)}`;
+      }).join("\n")}\n`
     : "";
 
   const prompt = `
@@ -301,8 +304,8 @@ async function requestWithRetry(options) {
     try {
       const batch = await requestQuestionBatch({ ...options, formatCorrection });
       return collectedQuestions.length
-        ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions], duplicateCount: batch.duplicateCount || 0 }
-        : batch;
+        ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions], duplicateCount: batch.duplicateCount || 0, provider: options.provider, model: options.model }
+        : { ...batch, provider: options.provider, model: options.model };
     } catch (error) {
       if (error.code === "INVALID_QUESTION_BATCH_ITEMS" && invalidItemRefills < maxInvalidItemRefills) {
         const validQuestions = Array.isArray(error.partialQuestions) ? error.partialQuestions : [];
@@ -407,14 +410,16 @@ IMPORTANT: ${validQuestions.length} valid question(s) from the previous batch ha
       }
       const retryable = [408, 429, 500, 502, 503, 504].includes(error.status);
       if (!retryable || transientRetries >= maxTransientRetries) {
-        // Only fail over to Groq after Gemini's bounded retries on HTTP 503.
-        // Never use provider fallback to bypass HTTP 429 quota/rate-limit errors.
+        // Groq is the primary quiz writer. Switch to Gemini only after Groq
+        // exhausts bounded retries for quota/rate-limit or provider availability errors.
         const groqModel = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
-        if (error.status === 503 && !fallbackAttempted && options.provider === "gemini" && process.env.GROQ_API_KEY) {
-          console.warn(`gemini (${options.model}) remained unavailable after retries; trying Groq fallback model ${groqModel}.`);
-          options = { ...options, provider: "groq", model: groqModel };
+        const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+        if (!fallbackAttempted && options.provider === "groq" && process.env.GEMINI_API_KEY_2) {
+          console.warn(`Groq (${options.model}) is unavailable after retries (HTTP ${error.status || "provider error"}); switching this quiz to Gemini backup (${geminiModel}).`);
+          options = { ...options, provider: "gemini", model: geminiModel };
           fallbackAttempted = true;
           transientRetries = 0;
+          formatRetries = 0;
           continue;
         }
         throw error;
@@ -460,10 +465,12 @@ app.post("/api/generate", async (req, res) => {
     const { reviewerText, images = [], questionCount, questionType, title } = req.body || {};
     const geminiConfigured = Boolean(process.env.GEMINI_API_KEY_2);
     const groqConfigured = Boolean(process.env.GROQ_API_KEY);
-    const providerConfig = { provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" };
+    let providerConfig = groqConfigured
+      ? { provider: "groq", model: process.env.GROQ_MODEL || "openai/gpt-oss-20b" }
+      : { provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" };
 
-    if (!geminiConfigured && !groqConfigured) {
-      return res.status(503).json({ error: "Mag-configure ng GEMINI_API_KEY (primary) o GROQ_API_KEY (backup) sa Render." });
+    if (!groqConfigured && !geminiConfigured) {
+      return res.status(503).json({ error: "Mag-configure ng GROQ_API_KEY (primary) o GEMINI_API_KEY_2 (backup) sa Render." });
     }
 
     if (!Array.isArray(images) || images.length > 10) {
@@ -504,7 +511,7 @@ app.post("/api/generate", async (req, res) => {
 
     const allowed = ["Multiple Choice", "Identification", "True/False", "Mixed"];
     const type = allowed.includes(questionType) ? questionType : "Mixed";
-    const batchSize = 5;
+    const batchSize = 10;
     const allQuestions = [];
     let quizTitle = String(title || "New Quiz");
     let acceptedRephrasedCount = 0;
@@ -516,11 +523,14 @@ app.post("/api/generate", async (req, res) => {
         type,
         title,
         batchCount,
-        previousQuestions: allQuestions.map(q => q.question),
+        previousQuestions: allQuestions.map(q => ({ learningTarget: q.learningTarget, question: q.question })),
         maxAllowedDuplicates: Math.max(0, 3 - acceptedRephrasedCount)
       };
 
       const batch = await requestWithRetry({ ...batchOptions, ...providerConfig });
+      // Once Groq hits its limit, keep Gemini as the active provider for all
+      // remaining batches instead of switching back and forth between AIs.
+      if (batch.provider && batch.model) providerConfig = { provider: batch.provider, model: batch.model };
 
       if (offset === 0) quizTitle = batch.title;
       allQuestions.push(...batch.questions);
