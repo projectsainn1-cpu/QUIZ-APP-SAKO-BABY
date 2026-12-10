@@ -340,15 +340,28 @@ export default function App() {
         id: uid(), quiz_id: activeQuiz.id, user_id: session.user.id,
         score, total: activeQuiz.questions.length, answers, completed_at: new Date().toISOString()
       };
-      await saveLocalAttempt(attempt);
-      setAttempts(prev => prev.some(item => item.id === attempt.id) ? prev : [attempt, ...prev]);
-      if (navigator.onLine && supabase) {
-        const { error } = await supabase.from("attempts").insert(attempt);
-        if (!error || error.code === "23505") await markAttemptSynced(attempt.id);
-        else console.warn("Attempt saved locally; cloud sync will retry", error);
-      }
+      // Show the score immediately; persistence and cloud sync must not block results.
       setFinished(true);
       setTab("result");
+      setAttempts(prev => prev.some(item => item.id === attempt.id) ? prev : [attempt, ...prev]);
+
+      try {
+        await saveLocalAttempt(attempt);
+      } catch (error) {
+        console.error("Could not save attempt locally", error);
+        setNotice("Ipinakita ang results, pero hindi na-save sa device ang history. Pakisubukang i-refresh ang history kapag online.");
+        return;
+      }
+
+      if (navigator.onLine && supabase) {
+        try {
+          const { error } = await supabase.from("attempts").insert(attempt);
+          if (!error || error.code === "23505") await markAttemptSynced(attempt.id);
+          else console.warn("Attempt saved locally; cloud sync will retry", error);
+        } catch (error) {
+          console.warn("Attempt saved locally; cloud sync will retry", error);
+        }
+      }
     } catch (error) {
       finishInProgressRef.current = false;
       setNotice(error?.message || "Hindi na-save ang quiz attempt. Pakisubukan ulit.");
