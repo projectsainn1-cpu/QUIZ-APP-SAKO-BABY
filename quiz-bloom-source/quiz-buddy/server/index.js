@@ -410,18 +410,7 @@ IMPORTANT: ${validQuestions.length} valid question(s) from the previous batch ha
       }
       const retryable = [408, 429, 500, 502, 503, 504].includes(error.status);
       if (!retryable || transientRetries >= maxTransientRetries) {
-        // Groq is the primary quiz writer. Switch to Gemini only after Groq
-        // exhausts bounded retries for quota/rate-limit or provider availability errors.
-        const groqModel = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
-        const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-        if (!fallbackAttempted && options.provider === "groq" && process.env.GEMINI_API_KEY_2) {
-          console.warn(`Groq (${options.model}) is unavailable after retries (HTTP ${error.status || "provider error"}); switching this quiz to Gemini backup (${geminiModel}).`);
-          options = { ...options, provider: "gemini", model: geminiModel };
-          fallbackAttempted = true;
-          transientRetries = 0;
-          formatRetries = 0;
-          continue;
-        }
+        // Provider failover is handled at the whole-quiz level in /api/generate.
         throw error;
       }
       const delayMs = getRetryDelayMs(error, transientRetries);
@@ -512,30 +501,51 @@ app.post("/api/generate", async (req, res) => {
     const allowed = ["Multiple Choice", "Identification", "True/False", "Mixed"];
     const type = allowed.includes(questionType) ? questionType : "Mixed";
     const batchSize = 10;
-    const allQuestions = [];
-    let quizTitle = String(title || "New Quiz");
-    let acceptedRephrasedCount = 0;
+    const runCompleteQuiz = async (activeProvider) => {
+      const generatedQuestions = [];
+      let generatedTitle = String(title || "New Quiz");
+      let acceptedRephrasedCount = 0;
 
-    for (let offset = 0; offset < requestedCount; offset += batchSize) {
-      const batchCount = Math.min(batchSize, requestedCount - offset);
-      const batchOptions = {
-        reviewerText: combinedReviewerText,
-        type,
-        title,
-        batchCount,
-        previousQuestions: allQuestions.map(q => ({ learningTarget: q.learningTarget, question: q.question })),
-        maxAllowedDuplicates: Math.max(0, 3 - acceptedRephrasedCount)
-      };
+      for (let offset = 0; offset < requestedCount; offset += batchSize) {
+        const batchCount = Math.min(batchSize, requestedCount - offset);
+        const batchOptions = {
+          reviewerText: combinedReviewerText,
+          type,
+          title,
+          batchCount,
+          previousQuestions: generatedQuestions.map(q => ({ learningTarget: q.learningTarget, question: q.question })),
+          maxAllowedDuplicates: Math.max(0, 3 - acceptedRephrasedCount)
+        };
+        const batch = await requestWithRetry({ ...batchOptions, ...activeProvider });
+        if (offset === 0) generatedTitle = batch.title;
+        generatedQuestions.push(...batch.questions);
+        acceptedRephrasedCount += Number(batch.duplicateCount || 0);
+      }
 
-      const batch = await requestWithRetry({ ...batchOptions, ...providerConfig });
-      // Once Groq hits its limit, keep Gemini as the active provider for all
-      // remaining batches instead of switching back and forth between AIs.
-      if (batch.provider && batch.model) providerConfig = { provider: batch.provider, model: batch.model };
+      if (generatedQuestions.length !== requestedCount) {
+        throw new Error(`Hindi tugma ang bilang ng questions. Requested: ${requestedCount}; generated: ${generatedQuestions.length}.`);
+      }
+      return { title: generatedTitle, questions: generatedQuestions };
+    };
 
-      if (offset === 0) quizTitle = batch.title;
-      allQuestions.push(...batch.questions);
-      acceptedRephrasedCount += Number(batch.duplicateCount || 0);
+    let completedQuiz;
+    try {
+      completedQuiz = await runCompleteQuiz(providerConfig);
+    } catch (primaryError) {
+      const quotaOrAvailability = primaryError.status === 429 ||
+        primaryError.status === 503 ||
+        /rate.?limit|quota|too many requests|billing|capacity|temporarily unavailable/i.test(primaryError.message || "");
+      if (providerConfig.provider !== "groq" || !geminiConfigured || !quotaOrAvailability) throw primaryError;
+
+      const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+      console.warn(`Groq primary failed (${primaryError.message}). Discarding its partial quiz and asking Gemini to generate a completely NEW quiz of ${requestedCount} questions from the reviewer.`);
+      // Deliberately restart from zero: Gemini must create a fresh, complete quiz,
+      // not continue or fill gaps in Groq's partially generated quiz.
+      completedQuiz = await runCompleteQuiz({ provider: "gemini", model: geminiModel });
     }
+
+    const allQuestions = completedQuiz.questions;
+    let quizTitle = completedQuiz.title;
 
     const questions = allQuestions.map((q, i) => ({
       id: `${Date.now()}-${i}`,
