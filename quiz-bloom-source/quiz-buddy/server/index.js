@@ -262,7 +262,8 @@ ${getReviewerExcerpt(reviewerText, 14000)}
 
   return {
     title: String(parsed.title || title || "New Quiz"),
-    questions
+    questions,
+    duplicateCount
   };
 }
 
@@ -285,7 +286,7 @@ async function requestWithRetry(options) {
     try {
       const batch = await requestQuestionBatch({ ...options, formatCorrection });
       return collectedQuestions.length
-        ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions] }
+        ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions], duplicateCount: batch.duplicateCount || 0 }
         : batch;
     } catch (error) {
       if (["INVALID_JSON_RESPONSE", "INVALID_QUESTION_LIST", "PROVIDER_JSON_VALIDATION"].includes(error.code) && formatRetries < maxFormatRetries) {
