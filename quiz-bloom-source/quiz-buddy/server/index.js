@@ -97,6 +97,20 @@ function getRetryDelayMs(error, attempt) {
   return Math.min(2000 * (2 ** attempt), 10000);
 }
 
+function getReviewerExcerpt(source, maxChars = 14000) {
+  const text = String(source || "");
+  if (text.length <= maxChars) return text;
+  const marker = "\\n[...middle source omitted; excerpts sampled across all uploaded PDFs...]\\n";
+  const segmentCount = 7;
+  const segmentSize = Math.floor((maxChars - marker.length * (segmentCount - 1)) / segmentCount);
+  const segments = [];
+  for (let i = 0; i < segmentCount; i++) {
+    const start = Math.floor(i * (text.length - segmentSize) / (segmentCount - 1));
+    segments.push(text.slice(start, start + segmentSize));
+  }
+  return segments.join(marker);
+}
+
 async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions, formatCorrection = "" }) {
   const recentPrevious = previousQuestions.slice(-10).map(q => String(q).slice(0, 120));
   const previous = recentPrevious.length
@@ -130,7 +144,7 @@ QUESTION VARIETY IS CRITICAL:
 Quiz title hint: ${String(title || "Reviewer Quiz").slice(0, 100)}
 
 REVIEWER TEXT:
-${reviewerText.slice(0, 8000)}
+${getReviewerExcerpt(reviewerText, 14000)}
 `;
 
   const response = provider === "groq"
@@ -194,7 +208,9 @@ ${reviewerText.slice(0, 8000)}
 
   const supportedTypes = ["Multiple Choice", "Identification", "True/False"];
   const questions = parsed.questions.map((q, index) => {
-    const generatedType = supportedTypes.includes(q.type) ? q.type : type;
+    const rawType = String(q.type || "").trim();
+    const generatedType = supportedTypes.includes(rawType) ? rawType : (type === "Mixed" ? "" : type);
+    if (!generatedType) throw new Error(`Gemini returned an invalid or missing question type at position ${index + 1}.`);
     const question = String(q.question || "").trim();
     const choices = Array.isArray(q.choices) ? q.choices.map(choice => String(choice).trim()).filter(Boolean).slice(0, 4) : [];
     const answer = String(q.answer || "").trim();
@@ -434,8 +450,9 @@ app.post("/api/generate", async (req, res) => {
     }
 
     const requestedCount = Number(questionCount);
-    if (!Number.isInteger(requestedCount) || requestedCount < 1 || requestedCount > 50) {
-      return res.status(400).json({ error: "Pumili ng 1 hanggang 50 questions." });
+    const allowedCounts = [5, 10, 25, 30, 40, 50, 75, 100];
+    if (!allowedCounts.includes(requestedCount)) {
+      return res.status(400).json({ error: "Pumili ng 5, 10, 25, 30, 40, 50, 75, o 100 questions." });
     }
 
     const allowed = ["Multiple Choice", "Identification", "True/False", "Mixed"];
@@ -547,7 +564,7 @@ app.post("/api/code-quiz/generate", async (req, res) => {
     const source = [typeof reviewerText === "string" ? reviewerText.trim() : "", imageText].filter(Boolean).join("\n\n");
     if (source.length < 80) return res.status(400).json({ error: "Kulang ang nabasang IT content. Gumamit ng malinaw na PDF o pictures." });
     const count = Number(questionCount);
-    if (!Number.isInteger(count) || count < 1 || count > 50) return res.status(400).json({ error: "Pumili ng 1 hanggang 50 questions." });
+    if (![5, 10, 25, 30, 40, 50, 75, 100].includes(count)) return res.status(400).json({ error: "Pumili ng 5, 10, 25, 30, 40, 50, 75, o 100 questions." });
     if (!["Both", "Multiple Choice", "Type answer"].includes(answerMode)) return res.status(400).json({ error: "Invalid answer mode." });
     if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: "Configure GEMINI_API_KEY in Render." });
     const providerConfig = { provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" };

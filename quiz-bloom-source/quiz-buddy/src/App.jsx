@@ -17,7 +17,7 @@ export default function App() {
   const [tab, setTab] = useState("library");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
-  const [file, setFile] = useState(null);
+  const [pdfFiles, setPdfFiles] = useState([]);
   const [imageFiles, setImageFiles] = useState([]);
   const [codeFile, setCodeFile] = useState(null);
   const [codeImageFiles, setCodeImageFiles] = useState([]);
@@ -142,7 +142,10 @@ export default function App() {
 
   async function generateQuiz(e) {
     e.preventDefault();
-    if (!file && imageFiles.length === 0) { setNotice("Mag-upload muna ng PDF o kahit isang picture."); return; }
+    if (pdfFiles.length === 0 && imageFiles.length === 0) { setNotice("Mag-upload muna ng PDF o kahit isang picture."); return; }
+    if (pdfFiles.length > 5) { setNotice("Maximum na 5 PDF files lang ang puwedeng i-upload."); return; }
+    if (pdfFiles.some(pdf => pdf.type !== "application/pdf" && !pdf.name.toLowerCase().endsWith(".pdf"))) { setNotice("PDF files lang ang puwedeng i-upload."); return; }
+    if (pdfFiles.some(pdf => pdf.size > 15 * 1024 * 1024) || pdfFiles.reduce((total, pdf) => total + pdf.size, 0) > 30 * 1024 * 1024) { setNotice("Maximum 15 MB bawat PDF at 30 MB combined ang puwedeng i-upload."); return; }
     if (imageFiles.length > 10) { setNotice("Maximum na 10 pictures lang ang puwedeng i-upload."); return; }
     if (imageFiles.some(image => !["image/jpeg", "image/png", "image/webp"].includes(image.type))) { setNotice("JPG, PNG, at WEBP images lang ang supported."); return; }
     if (imageFiles.some(image => image.size > 5 * 1024 * 1024)) { setNotice("Maximum na 5 MB bawat picture. Paki-compress ang mas malalaking image."); return; }
@@ -150,7 +153,8 @@ export default function App() {
     if (!online) { setNotice("Kailangan ng internet para mag-generate ng AI quiz."); return; }
     setLoading(true); setNotice("");
     try {
-      const text = file ? await extractPdfText(file) : "";
+      const extractedPdfs = await Promise.all(pdfFiles.map(async pdf => `SOURCE PDF: ${pdf.name}\n${await extractPdfText(pdf)}`));
+      const text = extractedPdfs.join("\n\n");
       const images = await Promise.all(imageFiles.map(async image => {
         const dataUrl = await new Promise((resolve, reject) => {
           const reader = new FileReader();
@@ -160,7 +164,7 @@ export default function App() {
         });
         return { mimeType: image.type, data: dataUrl.split(",")[1] };
       }));
-      const sourceTitle = quizTitle || file?.name?.replace(/\.pdf$/i, "") || imageFiles[0]?.name?.replace(/\.[^.]+$/, "") || "Picture Reviewer";
+      const sourceTitle = quizTitle || pdfFiles[0]?.name?.replace(/\.pdf$/i, "") || imageFiles[0]?.name?.replace(/\.[^.]+$/, "") || "Picture Reviewer";
       const response = await fetch("/api/generate", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reviewerText: text, images, questionCount: count, questionType: type, title: sourceTitle })
@@ -172,7 +176,7 @@ export default function App() {
       }
       const newQuiz = {
         id: uid(), user_id: session.user.id, title: body.title || sourceTitle,
-        source_name: [file?.name, ...imageFiles.map(image => image.name)].filter(Boolean).join(", "),
+        source_name: [...pdfFiles.map(pdf => pdf.name), ...imageFiles.map(image => image.name)].filter(Boolean).join(", "),
         question_count: body.questions.length, questions: body.questions,
         created_at: new Date().toISOString()
       };
@@ -180,7 +184,7 @@ export default function App() {
       if (error) throw error;
       await cacheQuiz(data);
       setQuizzes(prev => [data, ...prev.filter(q => q.id !== data.id)]);
-      setFile(null); setImageFiles([]); e.target.reset(); setQuizTitle("");
+      setPdfFiles([]); setImageFiles([]); e.target.reset(); setQuizTitle("");
       setNotice("Quiz generated at na-save sa cloud library!");
       setTab("library");
     } catch (e) { setNotice(e.message); }
@@ -393,13 +397,14 @@ export default function App() {
         </section>}
 
         {tab==="create" && <section className="panel stack">
-          <div><p className="eyebrow">AI QUIZ MAKER</p><h2>Turn your notes into a quiz</h2><p className="muted">Upload one PDF, up to 10 pictures, or combine both. JPG, PNG, and WEBP are supported.</p></div>
+          <div><p className="eyebrow">AI QUIZ MAKER</p><h2>Turn your notes into a quiz</h2><p className="muted">Upload 1–5 PDF files, up to 10 pictures, or combine both. JPG, PNG, and WEBP are supported.</p></div>
           <form onSubmit={generateQuiz} className="stack">
-            <label className="upload-box"><span className="upload-icon">↑</span><strong>{file ? file.name : "Choose a PDF reviewer (optional)"}</strong><small>PDF · puwedeng isabay sa pictures</small><input type="file" accept="application/pdf,.pdf" onChange={e=>setFile(e.target.files?.[0]||null)}/></label>
+            <label className="upload-box"><span className="upload-icon">↑</span><strong>Choose PDF reviewers (up to 5)</strong><small>PDF · puwedeng 1 lang o hanggang 5 files · 15 MB bawat PDF</small><input type="file" accept="application/pdf,.pdf" multiple onChange={e=>{const selected=Array.from(e.target.files||[]);setPdfFiles(prev=>[...prev,...selected].slice(0,5));e.target.value="";}}/></label>
+            {pdfFiles.length>0 && <div className="uploaded-images"><strong>{pdfFiles.length}/5 PDF files selected</strong>{pdfFiles.map((pdf,index)=><div className="uploaded-image-row" key={`${pdf.name}-${pdf.size}-${index}`}><span>{pdf.name}</span><button type="button" className="link-button" onClick={()=>setPdfFiles(prev=>prev.filter((_,i)=>i!==index))}>Remove</button></div>)}</div>}
             <label className="upload-box"><span className="upload-icon">▧</span><strong>Choose pictures (up to 10)</strong><small>JPG, PNG, WEBP · maximum 5 MB bawat picture</small><input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>{const selected=Array.from(e.target.files||[]);setImageFiles(prev=>[...prev,...selected].slice(0,10));e.target.value="";}}/></label>
             {imageFiles.length>0 && <div className="uploaded-images"><strong>{imageFiles.length}/10 pictures selected</strong>{imageFiles.map((image,index)=><div className="uploaded-image-row" key={`${image.name}-${image.size}-${index}`}><span>{image.name}</span><button type="button" className="link-button" onClick={()=>setImageFiles(prev=>prev.filter((_,i)=>i!==index))}>Remove</button></div>)}</div>}
             <label>Quiz title <input value={quizTitle} onChange={e=>setQuizTitle(e.target.value)} placeholder="e.g. Biology Chapter 1"/></label>
-            <div className="form-row"><label>Number of questions<select value={count} onChange={e=>setCount(Number(e.target.value))}>{[5,10,15,20,30,40,50].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+            <div className="form-row"><label>Number of questions<select value={count} onChange={e=>setCount(Number(e.target.value))}>{[5,10,25,30,40,50,75,100].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
             <label>Question type<select value={type} onChange={e=>setType(e.target.value)}>{TYPES.map(t=><option key={t}>{t}</option>)}</select></label></div>
             <button className="primary" disabled={loading || !online}>{loading?"Reading files and generating...":"✦ Generate quiz"}</button>
             {!online && <small className="muted">AI generation needs internet. Your downloaded quizzes still work offline.</small>}
@@ -413,7 +418,7 @@ export default function App() {
             {codeImageFiles.length>0 && <div className="uploaded-images"><strong>{codeImageFiles.length}/10 pictures selected</strong>{codeImageFiles.map((image,index)=><div className="uploaded-image-row" key={image.name+index}><span>{image.name}</span><button type="button" className="link-button" onClick={()=>setCodeImageFiles(prev=>prev.filter((_,i)=>i!==index))}>Remove</button></div>)}</div>}
             <label>Quiz title <input value={codeTitle} onChange={e=>setCodeTitle(e.target.value)} placeholder="e.g. ITE 14 - Trees and Graphs"/></label>
             <div className="form-row">
-              <label>Number of questions<select value={codeCount} onChange={e=>setCodeCount(Number(e.target.value))}>{[5,10,15,20,30,40,50].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
+              <label>Number of questions<select value={codeCount} onChange={e=>setCodeCount(Number(e.target.value))}>{[5,10,25,30,40,50,75,100].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
               <label>Answer mode<select value={codeAnswerMode} onChange={e=>setCodeAnswerMode(e.target.value)}><option>Both</option><option>Multiple Choice</option><option>Type answer</option></select></label>
             </div>
             <p className="muted">Both = may multiple choice at may ikaw ang magta-type. Ang code at diagram questions ay ipapakita kung supported ng uploaded lesson.</p>
@@ -434,7 +439,8 @@ export default function App() {
           {currentQuestion.codeSnippet && <pre className="code-snippet"><code>{currentQuestion.codeSnippet}</code></pre>}
           {currentQuestion.diagram && <DiagramView diagram={currentQuestion.diagram}/>}
           {currentQuestion.responseMode==="typed" || currentQuestion.type==="Identification" ? <textarea className="answer-input code-answer" value={selected} onChange={e=>setSelected(e.target.value)} disabled={revealed} placeholder={currentQuestion.type==="Code Completion"?"Type the missing/next C code here...":"Type your answer here..."}/> :
-            <div className="choices">{(currentQuestion.choices?.length?currentQuestion.choices:["True","False"]).map(choice=><button key={choice} disabled={revealed} className={`choice ${selected===choice?"chosen":""} ${revealed && normalize(choice)===normalize(currentQuestion.answer)?"correct":""} ${revealed && selected===choice && !currentAnswer?.is_correct?"wrong":""}`} onClick={()=>setSelected(choice)}>{choice}</button>)}</div>}
+            <div className="choices">{(currentQuestion.choices?.length ? currentQuestion.choices : currentQuestion.type==="True/False" ? ["True","False"] : []).map(choice=><button key={choice} disabled={revealed} className={`choice ${selected===choice?"chosen":""} ${revealed && normalize(choice)===normalize(currentQuestion.answer)?"correct":""} ${revealed && selected===choice && !currentAnswer?.is_correct?"wrong":""}`} onClick={()=>setSelected(choice)}>{choice}</button>)}
+            {currentQuestion.type==="Multiple Choice" && (!Array.isArray(currentQuestion.choices) || currentQuestion.choices.length!==4) && <p className="notice">Invalid MCQ data: walang apat na choices ang tanong na ito. Hindi ito papalitan ng True/False choices.</p></div>}
           {revealed && <div className={`feedback ${currentAnswer?.grading_status==="pending"?"pending":currentAnswer?.is_correct?"good":"bad"}`}><strong>{currentAnswer?.grading_status==="pending"?"Needs review":currentAnswer?.is_correct?"Correct! ✨":"Not quite!"}</strong>{currentAnswer?.grading_status!=="pending" && <p>Correct answer: <b>{currentQuestion.answer}</b></p>}<p>{currentAnswer?.explanation || currentQuestion.explanation}</p>{currentAnswer?.grading_status==="pending" && <button className="secondary" disabled={loading} onClick={retryPendingAnswer}>{loading?"Retrying...":"Retry AI grading"}</button>}</div>}
           {!revealed ? <button className="primary" disabled={!selected.trim() || loading} onClick={submitAnswer}>{loading?"Checking answer...":"Submit answer"}</button> : <button className="primary" onClick={nextQuestion}>{questionIndex+1===activeQuiz.questions.length?"See results":"Next question →"}</button>}
         </section>}
