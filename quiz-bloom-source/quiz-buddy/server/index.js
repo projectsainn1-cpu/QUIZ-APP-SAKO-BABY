@@ -62,8 +62,10 @@ function areQuestionsTooSimilar(left, right) {
   for (const word of a) if (b.has(word)) overlap++;
   const similarity = overlap / (a.size + b.size - overlap);
   const containment = overlap / Math.min(a.size, b.size);
-  // Reject only strong lexical matches; lower thresholds caused false positives.
-  return similarity >= 0.8 || (containment >= 0.9 && overlap >= 5);
+  // Shared technical vocabulary is common in reviewer-based quizzes.
+  // Reject only near-identical wording or very high token containment so
+  // different questions about the same subject are not treated as duplicates.
+  return similarity >= 0.92 || (containment >= 0.96 && overlap >= 7);
 }
 
 function assertQuestionVariety(questions, previousQuestions = []) {
