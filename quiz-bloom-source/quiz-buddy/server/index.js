@@ -68,7 +68,7 @@ function areQuestionsTooSimilar(left, right) {
   return similarity >= 0.92 || (containment >= 0.96 && overlap >= 7);
 }
 
-function assertQuestionVariety(questions, previousQuestions = []) {
+function assertQuestionVariety(questions, previousQuestions = [], maxAllowedDuplicates = 3) {
   const accepted = previousQuestions.map(item => typeof item === "string" ? item : item?.question).filter(Boolean);
   const uniqueQuestions = [];
   let duplicateCount = 0;
@@ -83,12 +83,13 @@ function assertQuestionVariety(questions, previousQuestions = []) {
     uniqueQuestions.push(item);
   }
 
-  if (duplicateCount > 0) {
+  if (duplicateCount > maxAllowedDuplicates) {
     const error = new Error("Repeated or rephrased question detected.");
     error.partialQuestions = uniqueQuestions;
     error.duplicateCount = duplicateCount;
     throw error;
   }
+  return duplicateCount;
 }
 
 
@@ -113,7 +114,7 @@ function getReviewerExcerpt(source, maxChars = 14000) {
   return segments.join(marker);
 }
 
-async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions, formatCorrection = "" }) {
+async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions, formatCorrection = "", maxAllowedDuplicates = 3 }) {
   const recentPrevious = previousQuestions.slice(-10).map(q => String(q).slice(0, 120));
   const previous = recentPrevious.length
     ? `\nDo not repeat or closely paraphrase these recent questions already generated:\n${recentPrevious.map((q, i) => `${i + 1}. ${q}`).join("\n")}\n`
@@ -249,7 +250,7 @@ ${getReviewerExcerpt(reviewerText, 14000)}
     return { type: generatedType, learningTarget, question, choices, answer, explanation };
   });
 
-  assertQuestionVariety(questions.map(q => ({ question: q.question })), previousQuestions);
+  const duplicateCount = assertQuestionVariety(questions.map(q => ({ question: q.question })), previousQuestions, maxAllowedDuplicates);
 
   if (questions.length !== batchCount) {
     const error = new Error(`${provider === "groq" ? "Groq" : "Gemini"} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
@@ -462,6 +463,7 @@ app.post("/api/generate", async (req, res) => {
     const batchSize = 5;
     const allQuestions = [];
     let quizTitle = String(title || "New Quiz");
+    let acceptedRephrasedCount = 0;
 
     for (let offset = 0; offset < requestedCount; offset += batchSize) {
       const batchCount = Math.min(batchSize, requestedCount - offset);
@@ -470,13 +472,15 @@ app.post("/api/generate", async (req, res) => {
         type,
         title,
         batchCount,
-        previousQuestions: allQuestions.map(q => q.question)
+        previousQuestions: allQuestions.map(q => q.question),
+        maxAllowedDuplicates: Math.max(0, 3 - acceptedRephrasedCount)
       };
 
       const batch = await requestWithRetry({ ...batchOptions, ...providerConfig });
 
       if (offset === 0) quizTitle = batch.title;
       allQuestions.push(...batch.questions);
+      acceptedRephrasedCount += Number(batch.duplicateCount || 0);
     }
 
     const questions = allQuestions.map((q, i) => ({
