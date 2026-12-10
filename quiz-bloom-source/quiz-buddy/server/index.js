@@ -155,7 +155,7 @@ ${getReviewerExcerpt(reviewerText, 14000)}
       })
     : await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY_2 },
         body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.35, maxOutputTokens: 4096, responseMimeType: "application/json" } })
       });
 
@@ -391,7 +391,7 @@ async function extractImageReviewerText(images) {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const response = await fetch(endpoint, {
     method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY },
+    headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY_2 },
     body: JSON.stringify({
       contents: [{ role: "user", parts }],
       generationConfig: { temperature: 0.1, maxOutputTokens: 8192 }
@@ -411,7 +411,7 @@ async function extractImageReviewerText(images) {
 app.post("/api/generate", async (req, res) => {
   try {
     const { reviewerText, images = [], questionCount, questionType, title } = req.body || {};
-    const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
+    const geminiConfigured = Boolean(process.env.GEMINI_API_KEY_2);
     const groqConfigured = Boolean(process.env.GROQ_API_KEY);
     const providerConfig = { provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" };
 
@@ -538,7 +538,7 @@ function getCodeQuizSourceExcerpt(source, maxChars = 9000) {
 }
 
 async function callCodeQuizProvider(cfg, prompt) {
-  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(cfg.model) + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.15, maxOutputTokens: 6000, responseMimeType: "application/json" } }) });
+  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(cfg.model) + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY_2 }, body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.15, maxOutputTokens: 6000, responseMimeType: "application/json" } }) });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) { const error = new Error(payload?.error?.message || cfg.provider + " API error " + response.status); error.status = response.status; throw error; }
   const raw = (payload?.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
@@ -548,7 +548,7 @@ app.post("/api/code-quiz/generate", async (req, res) => {
   try {
     const { reviewerText, images = [], questionCount, answerMode = "Both", title } = req.body || {};
     if (!Array.isArray(images) || images.length > 10) return res.status(400).json({ error: "Maximum 10 pictures." });
-    if (images.length && !process.env.GEMINI_API_KEY) return res.status(503).json({ error: "GEMINI_API_KEY is needed to read uploaded pictures." });
+    if (images.length && !process.env.GEMINI_API_KEY_2) return res.status(503).json({ error: "GEMINI_API_KEY_2 is needed to read uploaded pictures." });
     let imageText = "";
     if (images.length) {
       let total = 0;
@@ -566,7 +566,7 @@ app.post("/api/code-quiz/generate", async (req, res) => {
     const count = Number(questionCount);
     if (![5, 10, 25, 30, 40, 50, 75, 100].includes(count)) return res.status(400).json({ error: "Pumili ng 5, 10, 25, 30, 40, 50, 75, o 100 questions." });
     if (!["Both", "Multiple Choice", "Type answer"].includes(answerMode)) return res.status(400).json({ error: "Invalid answer mode." });
-    if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: "Configure GEMINI_API_KEY in Render." });
+    if (!process.env.GEMINI_API_KEY_2) return res.status(503).json({ error: "Configure GEMINI_API_KEY_2 in Render." });
     const providerConfig = { provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" };
     const questions = [], seen = new Set();
     let quizTitle = String(title || "IT Code Quiz").slice(0, 100), activeProvider = 0;
@@ -621,7 +621,7 @@ app.post("/api/code-quiz/grade", async (req, res) => {
       'Use this JSON shape: {"correct":true,"feedback":"brief reason"}.',
       "Do not award correct for incomplete or unrelated answers."
     ].join("\n");
-    if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: "Configure GEMINI_API_KEY in Render." });
+    if (!process.env.GEMINI_API_KEY_2) return res.status(503).json({ error: "Configure GEMINI_API_KEY_2 in Render." });
     try {
       const parsed = await callCodeQuizProvider({ provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" }, prompt);
       if (typeof parsed.correct !== "boolean") throw new Error("Invalid grading response.");
