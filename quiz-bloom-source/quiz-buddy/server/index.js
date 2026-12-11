@@ -126,7 +126,7 @@ function getReviewerExcerpt(source, maxChars = 14000) {
 
 async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, formatCorrection = "" }) {
   const prompt = `
-You are an expert educational quiz writer. Use ONLY the supplied reviewer text as the source.
+You are an expert educational quiz writer. Use ONLY the supplied reviewer text as the source. Preserve source wording, labels, names, item order, list order, and sequence exactly whenever the question asks for ordered elements, steps, stages, components, or a process.
 
 Create EXACTLY ${batchCount} complete questions in this response. Requested type: ${type}.
 FORMAT RULES (mandatory):
@@ -144,6 +144,8 @@ Do not stop early. Every question must have a non-empty question and answer. For
 QUESTION QUALITY:
 - Make a good-faith effort to cover different sections and facts in the reviewer.
 - Keep every question grounded in the supplied reviewer; do not invent facts to reach the requested count.
+- When a question asks for elements/components in a stated sequence, copy the exact sequence from the reviewer or diagram. Do not swap, rearrange, alphabetize, or substitute the order. For example, if a diagram reads A → B → C → D, the answer must remain A, B, C, D.
+- For diagram-based questions, use the visible arrows and left-to-right/top-to-bottom flow as the authoritative order; do not reorder labels based on memory or general knowledge.
 - Do not run a separate duplicate-detection/replacement pass after generation.
 
 Quiz title hint: ${String(title || "Reviewer Quiz").slice(0, 100)}
@@ -293,7 +295,7 @@ async function requestWithRetry(options) {
 async function extractImageReviewerText(images) {
   const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   const parts = [{
-    text: "Read all attached study/reviewer images carefully. Extract all legible educational text, headings, labels, formulas, tables, and key facts in reading order. For diagrams or charts, describe the visible relationships and labels accurately. Do not invent missing or unreadable content. Combine the material into clear plain text grouped by image. Return only the extracted study material."
+    text: "Read all attached study/reviewer images carefully. Extract all legible educational text, headings, labels, formulas, tables, and key facts in reading order. Preserve numbered/list order exactly. For diagrams, preserve the exact label sequence and every arrow/flow direction (for example, A → B → C → D); never sort or rearrange labels. Describe the visible relationships and labels accurately. Do not invent missing or unreadable content. Combine the material into clear plain text grouped by image. Return only the extracted study material."
   }];
   for (const image of images) {
     parts.push({ inline_data: { mime_type: image.mimeType, data: image.data } });
