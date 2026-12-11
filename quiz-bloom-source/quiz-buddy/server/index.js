@@ -158,7 +158,7 @@ ${getReviewerExcerpt(reviewerText, 14000)}
     ? await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.GROQ_API_KEY}` },
-        body: JSON.stringify({ model, messages: [{ role: "system", content: "You create accurate educational quizzes and return one complete valid JSON object only. Never truncate the JSON." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: Math.min(16384, Math.max(4096, batchCount * 220)), response_format: { type: "json_object" } })
+        body: JSON.stringify({ model, messages: [{ role: "system", content: "You create accurate educational quizzes. Return exactly one complete valid JSON object only, with no markdown fences or commentary. The object must contain title and questions. Never truncate the JSON." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: Math.min(16384, Math.max(4096, batchCount * 300)) })
       })
     : await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: "POST",
