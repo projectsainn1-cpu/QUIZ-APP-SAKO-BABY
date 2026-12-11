@@ -124,7 +124,7 @@ function getReviewerExcerpt(source, maxChars = 14000) {
   return segments.join(marker);
 }
 
-async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, difficulty = "Medium", formatCorrection = "" }) {
+async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, difficulty = "Medium", formatCorrection = "", previousQuestions = [] }) {
   const prompt = `
 You are an expert educational quiz writer. Use ONLY the supplied reviewer text as the source. Preserve source wording, labels, names, item order, list order, and sequence exactly whenever the question asks for ordered elements, steps, stages, components, or a process.
 
@@ -141,6 +141,7 @@ Return ONLY valid JSON, no markdown, in this schema:
 {"title":"short quiz title","questions":[{"type":"Multiple Choice|Identification|True/False","learningTarget":"specific fact or skill tested","question":"...","choices":["..."],"answer":"...","explanation":"..."}]}
 
 Do not stop early. Every question must have a non-empty question and answer. For Identification, omit choices. Keep explanations helpful and concise.
+Do not repeat or paraphrase any existing questions below. Generate fresh questions covering other source-supported facts. Existing questions: ${previousQuestions.map((q, i) => `${i + 1}. ${String(q.question || "").slice(0, 300)}`).join("\n")}
 QUESTION QUALITY:
 - Make a good-faith effort to cover different sections and facts in the reviewer.
 - Keep every question grounded in the supplied reviewer; do not invent facts to reach the requested count.
@@ -291,7 +292,7 @@ async function requestWithRetry(options) {
         continue;
       }
       const retryable = [408, 429, 500, 502, 503, 504].includes(error.status);
-      if (!retryable || transientRetries >= maxTransientRetries) throw error;
+      if (Array.isArray(error.partialQuestions) && error.partialQuestions.length) return { title: error.partialTitle || options.title || "New Quiz", questions: error.partialQuestions, provider: options.provider, model: options.model, incomplete: true };\n      if (!retryable || transientRetries >= maxTransientRetries) throw error;
       const delayMs = getRetryDelayMs(error, transientRetries);
       transientRetries += 1;
       console.warn(options.provider + " (" + options.model + ") returned " + error.status + "; retrying the full quiz request in " + delayMs + "ms.");
@@ -329,7 +330,7 @@ async function extractImageReviewerText(images) {
 
 app.post("/api/generate", async (req, res) => {
   try {
-    const { reviewerText, images = [], questionCount, questionType, difficulty = "Medium", title } = req.body || {};
+    const { reviewerText, images = [], questionCount, questionType, difficulty = "Medium", title, previousQuestions = [] } = req.body || {};
     const geminiConfigured = Boolean(process.env.GEMINI_API_KEY_2);
     const groqConfigured = Boolean(process.env.GROQ_API_KEY);
     let providerConfig = groqConfigured
@@ -381,9 +382,9 @@ app.post("/api/generate", async (req, res) => {
     const supportedDifficulties = ["Easy", "Medium", "Hard", "Very Hard"];
     const level = supportedDifficulties.includes(difficulty) ? difficulty : "Medium";
     const runCompleteQuiz = async (activeProvider) => {
-      const batch = await requestWithRetry({ reviewerText: combinedReviewerText, type, title, batchCount: requestedCount, difficulty: level, ...activeProvider });
+      const batch = await requestWithRetry({ reviewerText: combinedReviewerText, type, title, batchCount: requestedCount, difficulty: level, previousQuestions, ...activeProvider });
       if (batch.questions.length !== requestedCount) throw new Error("Hindi tugma ang bilang ng questions. Requested: " + requestedCount + "; generated: " + batch.questions.length + ". Walang na-save.");
-      return { title: batch.title, questions: batch.questions, difficulty: level };
+      return { title: batch.title, questions: batch.questions, difficulty: level, incomplete: batch.incomplete === true };
     };
 
     let completedQuiz;
