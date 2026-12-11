@@ -39,6 +39,7 @@ export default function App() {
   const [online, setOnline] = useState(navigator.onLine);
   const cloudRefreshStarted = useRef(false);
   const finishInProgressRef = useRef(false);
+  const generateInProgressRef = useRef(false);
 
   useEffect(() => {
     const on = () => {
@@ -190,7 +191,9 @@ export default function App() {
     if (imageFiles.some(image => image.size > 5 * 1024 * 1024)) { setNotice("Maximum na 5 MB bawat picture. Paki-compress ang mas malalaking image."); return; }
     if (imageFiles.reduce((total, image) => total + image.size, 0) > 20 * 1024 * 1024) { setNotice("Maximum combined size ng pictures ay 20 MB."); return; }
     if (!online) { setNotice("Kailangan ng internet para mag-generate ng AI quiz."); return; }
-    setLoading(true); setNotice("");
+    if (generateInProgressRef.current) return;
+    generateInProgressRef.current = true;
+    setLoading(true); setNotice("Nagsisimula ang generation. Hintayin ang result—huwag pindutin ulit.");
     try {
       const extractedPdfs = await Promise.all(pdfFiles.map(async pdf => `SOURCE PDF: ${pdf.name}\n${await extractPdfText(pdf)}`));
       const text = extractedPdfs.join("\n\n");
@@ -235,7 +238,7 @@ export default function App() {
       setNotice("Quiz generated at na-save sa cloud library!");
       setTab("library");
     } catch (e) { setNotice(e.message); }
-    finally { setLoading(false); }
+    finally { generateInProgressRef.current = false; setLoading(false); }
   }
 
   async function generateCodeQuiz(e) {

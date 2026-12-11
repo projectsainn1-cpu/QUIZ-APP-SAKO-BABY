@@ -286,9 +286,9 @@ ${getReviewerExcerpt(reviewerText, 14000)}
 async function requestWithRetry(options) {
   const maxTransientRetries = 2;
   const maxFormatRetries = 1;
-  const maxPartialRetries = 2;
-  const maxVarietyRetries = 5;
-  const maxInvalidItemRefills = 12;
+  const maxPartialRetries = 1;
+  const maxVarietyRetries = 2;
+  const maxInvalidItemRefills = 3;
   let invalidItemRefills = 0;
   let transientRetries = 0;
   let formatRetries = 0;
