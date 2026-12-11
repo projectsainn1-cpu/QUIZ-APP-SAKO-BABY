@@ -124,20 +124,11 @@ function getReviewerExcerpt(source, maxChars = 14000) {
   return segments.join(marker);
 }
 
-async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, previousQuestions, formatCorrection = "", maxAllowedDuplicates = 3 }) {
-  const previous = previousQuestions.length
-    ? `\nALL QUESTIONS ALREADY ACCEPTED IN THIS QUIZ (avoid their facts, learning targets, and wording):\n${previousQuestions.map((item, i) => {
-        const question = typeof item === "string" ? item : item?.question || "";
-        const target = typeof item === "string" ? "" : item?.learningTarget || "";
-        return `${i + 1}. ${target ? "[" + String(target).slice(0, 100) + "] " : ""}${String(question).slice(0, 220)}`;
-      }).join("\n")}\n`
-    : "";
-
+async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, formatCorrection = "" }) {
   const prompt = `
 You are an expert educational quiz writer. Use ONLY the supplied reviewer text as the source.
 
 Create EXACTLY ${batchCount} complete questions in this response. Requested type: ${type}.
-${previous}
 FORMAT RULES (mandatory):
 - If Requested type is "Multiple Choice", EVERY question.type MUST be exactly "Multiple Choice". Each question MUST contain exactly 4 distinct, non-empty choices, and answer MUST exactly match one choice. Do not output Identification or True/False.
 - If Requested type is "Identification", EVERY question.type MUST be exactly "Identification". Omit the choices property entirely. Do not output Multiple Choice or True/False.
@@ -150,12 +141,10 @@ Return ONLY valid JSON, no markdown, in this schema:
 {"title":"short quiz title","questions":[{"type":"Multiple Choice|Identification|True/False","learningTarget":"specific fact or skill tested","question":"...","choices":["..."],"answer":"...","explanation":"..."}]}
 
 Do not stop early. Every question must have a non-empty question and answer. For Identification, omit choices. Keep explanations helpful and concise.
-QUESTION VARIETY IS CRITICAL:
-- Every question must test a DIFFERENT learning target, fact, concept, example, or reasoning skill from every other question. Include a truthful, specific learningTarget label for each question; do not disguise the same target with a different label.
-- Do not ask the same fact in a different sentence, swap names/numbers, reverse the wording, or turn an MCQ into Identification/True-False to disguise a repeat.
-- Vary the cognitive task: definition, purpose, comparison, cause/effect, sequence, application to a new example, interpretation, or consequence, but only when the source supports it.
-- Cover different sections and details of the reviewer instead of repeatedly testing its most obvious points.
-- If the source does not support enough distinct questions, do not pad with reworded questions; return fewer and let validation reject the batch.
+QUESTION QUALITY:
+- Make a good-faith effort to cover different sections and facts in the reviewer.
+- Keep every question grounded in the supplied reviewer; do not invent facts to reach the requested count.
+- Do not run a separate duplicate-detection/replacement pass after generation.
 
 Quiz title hint: ${String(title || "Reviewer Quiz").slice(0, 100)}
 
@@ -167,12 +156,12 @@ ${getReviewerExcerpt(reviewerText, 14000)}
     ? await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.GROQ_API_KEY}` },
-        body: JSON.stringify({ model, messages: [{ role: "system", content: "You create accurate educational quizzes and return one complete valid JSON object only. Never truncate the JSON." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: 4096, response_format: { type: "json_object" } })
+        body: JSON.stringify({ model, messages: [{ role: "system", content: "You create accurate educational quizzes and return one complete valid JSON object only. Never truncate the JSON." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: Math.min(16384, Math.max(4096, batchCount * 220)), response_format: { type: "json_object" } })
       })
     : await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY_2 },
-        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.35, maxOutputTokens: 4096, responseMimeType: "application/json" } })
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.35, maxOutputTokens: Math.min(16384, Math.max(4096, batchCount * 220)), responseMimeType: "application/json" } })
       });
 
   const payload = await response.json().catch(() => ({}));
@@ -266,15 +255,7 @@ ${getReviewerExcerpt(reviewerText, 14000)}
     throw error;
   }
 
-  const duplicateCount = assertQuestionVariety(questions.map(q => ({ question: q.question })), previousQuestions, maxAllowedDuplicates);
-
-  if (questions.length !== batchCount) {
-    const error = new Error(`${provider === "groq" ? "Groq" : "Gemini"} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
-    error.code = "INCOMPLETE_QUESTION_BATCH";
-    error.partialQuestions = questions;
-    error.partialTitle = String(parsed.title || title || "New Quiz");
-    throw error;
-  }
+  const duplicateCount = 0;
 
   return {
     title: String(parsed.title || title || "New Quiz"),
@@ -284,143 +265,31 @@ ${getReviewerExcerpt(reviewerText, 14000)}
 }
 
 async function requestWithRetry(options) {
+  // One provider owns the entire quiz. Never split it into batches or request replacement items.
   const maxTransientRetries = 2;
   const maxFormatRetries = 1;
-  const maxPartialRetries = 1;
-  const maxVarietyRetries = 2;
-  const maxInvalidItemRefills = 3;
-  let invalidItemRefills = 0;
   let transientRetries = 0;
   let formatRetries = 0;
-  let partialRetries = 0;
-  let varietyRetries = 0;
   let formatCorrection = "";
-  let fallbackAttempted = false;
-  let collectedQuestions = [];
-  const originalBatchCount = options.batchCount;
-  let collectedTitle = "";
-
   while (true) {
     try {
       const batch = await requestQuestionBatch({ ...options, formatCorrection });
-      return collectedQuestions.length
-        ? { title: collectedTitle || batch.title, questions: [...collectedQuestions, ...batch.questions], duplicateCount: batch.duplicateCount || 0, provider: options.provider, model: options.model }
-        : { ...batch, provider: options.provider, model: options.model };
+      return { ...batch, provider: options.provider, model: options.model };
     } catch (error) {
-      if (error.code === "INVALID_QUESTION_BATCH_ITEMS" && invalidItemRefills < maxInvalidItemRefills) {
-        const validQuestions = Array.isArray(error.partialQuestions) ? error.partialQuestions : [];
-        const missingCount = options.batchCount - validQuestions.length;
-        if (validQuestions.length > 0) {
-          collectedQuestions.push(...validQuestions);
-          collectedTitle = collectedTitle || error.partialTitle || String(options.title || "");
-        }
-        options = {
-          ...options,
-          batchCount: missingCount,
-          previousQuestions: [...options.previousQuestions, ...validQuestions.map(q => q.question)]
-        };
-        invalidItemRefills++;
-        const selectedFormatRules = options.type === "Multiple Choice"
-          ? "Each replacement must be Multiple Choice with exactly four distinct choices, and the answer must exactly match one of those choices."
-          : options.type === "Identification"
-            ? "Each replacement must be Identification, with one clear expected answer and no multiple-choice options."
-            : options.type === "True/False"
-              ? "Each replacement must be True/False, with the answer exactly True or False and the two choices True and False."
-              : "The selected format is Mixed. Each replacement must explicitly declare one supported type (Multiple Choice, Identification, or True/False) and satisfy that type's complete answer-format rules.";
-        formatCorrection = `
-IMPORTANT: ${validQuestions.length} valid question(s) from the previous batch have been kept. Generate EXACTLY ${missingCount} replacement question(s). The selected format is "${options.type}". ${selectedFormatRules} Do not repeat or rephrase any accepted question. Return complete valid JSON only.
-`;
-        transientRetries = 0;
-        formatRetries = 0;
-        console.warn(`${options.provider} rejected ${error.rejectedReasons?.length || 0} invalid item(s); keeping ${validQuestions.length} valid and requesting ${missingCount} replacements (attempt ${invalidItemRefills}/${maxInvalidItemRefills}).`);
-        continue;
-      }
-
       if (["INVALID_JSON_RESPONSE", "INVALID_QUESTION_LIST", "PROVIDER_JSON_VALIDATION"].includes(error.code) && formatRetries < maxFormatRetries) {
         formatRetries += 1;
-        formatCorrection = error.code === "INVALID_QUESTION_LIST"
-          ? `\\nIMPORTANT CORRECTION: Your previous response was valid JSON but did not contain a top-level "questions" array. Return exactly this structure: {"title":"...","questions":[...]}. Requested type: ${options.type}. Generate exactly ${options.batchCount} questions and follow every requested type rule. Return JSON only; do not wrap it in another object.\\n`
-          : `\\nIMPORTANT CORRECTION: Your previous response failed JSON validation or was incomplete. Regenerate the entire batch as ONE complete JSON object with top-level "title" and "questions" fields. Use double quotes for all keys and string values; do not include markdown, comments, trailing commas, or text outside the JSON. Requested type: ${options.type}. Generate exactly ${options.batchCount} complete questions and follow every requested type rule.\\n`;
-        console.warn(`${options.provider} (${options.model}) returned ${error.code}; retrying once with a stricter JSON-only correction.`);
+        formatCorrection = "IMPORTANT CORRECTION: Return one complete JSON object with top-level title and questions. Generate exactly " + options.batchCount + " questions in this single response. Follow the requested type and schema. Do not split the quiz or add commentary.";
         continue;
-      }
-
-      if (error.code === "INCOMPLETE_QUESTION_BATCH") {
-        const partial = Array.isArray(error.partialQuestions) ? error.partialQuestions : [];
-        const remaining = options.batchCount - partial.length;
-        if (partial.length > 0 && remaining > 0 && partialRetries < maxPartialRetries) {
-          collectedQuestions.push(...partial);
-          collectedTitle = collectedTitle || error.partialTitle || "";
-          partialRetries += 1;
-          options = {
-            ...options,
-            batchCount: remaining,
-            previousQuestions: [...options.previousQuestions, ...partial.map(q => q.question)]
-          };
-          formatCorrection = `\nIMPORTANT: Your previous response supplied only ${partial.length} of ${partial.length + remaining} questions. Generate EXACTLY the ${remaining} missing questions now. Do not repeat or paraphrase any previously generated question. Return only valid JSON.\n`;
-          transientRetries = 0;
-          formatRetries = 0;
-          console.warn(`${options.provider} (${options.model}) returned an incomplete batch; requesting the remaining ${remaining} question(s) (attempt ${partialRetries} of ${maxPartialRetries}).`);
-          continue;
-        }
-        const totalGenerated = collectedQuestions.length + partial.length;
-        const incomplete = new Error(`Hindi kumpleto ang generated batch: ${totalGenerated} of ${originalBatchCount} questions lang ang nabuo matapos ang ${partialRetries} follow-up attempt(s). Walang na-save. Pakisubukan ulit.`);
-        incomplete.status = 502;
-        throw incomplete;
-      }
-
-      const formatError = /returned (?:Multiple Choice|Identification|True\/False) for question|invalid Multiple Choice question|choices for an Identification question|invalid True\/False question/i.test(error.message || "");
-      const contentError = error.code === "INCOMPLETE_QUESTION_CONTENT";
-      if ((formatError || contentError) && formatRetries < maxFormatRetries) {
-        formatRetries += 1;
-        formatCorrection = contentError
-          ? `\nIMPORTANT CORRECTION: Your previous response contained a question missing its question text or answer. Regenerate the ENTIRE batch. Every question MUST have a non-empty question and answer, and Multiple Choice items must have exactly four choices with answer matching one choice. Requested type: "${options.type}". Generate exactly ${options.batchCount} complete questions. Return only valid JSON.\n`
-          : `\nIMPORTANT CORRECTION: Your previous response violated the requested format. The exact validation error was: ${error.message}. Regenerate the ENTIRE batch. Every question.type must be exactly "${options.type}" and every question must follow that format's rules. Do not mix formats. Return only the corrected JSON.\n`;
-        console.warn(`${options.provider} (${options.model}) returned ${contentError ? "an incomplete question" : "an invalid question format"}; retrying once with explicit correction.`);
-        continue;
-      }
-
-      const varietyError = /Repeated or rephrased question detected/i.test(error.message || "");
-      if (varietyError && varietyRetries < maxVarietyRetries) {
-        const uniqueQuestions = Array.isArray(error.partialQuestions) ? error.partialQuestions : [];
-        const missingCount = options.batchCount - uniqueQuestions.length;
-
-        if (uniqueQuestions.length > 0) {
-          collectedQuestions.push(...uniqueQuestions);
-          collectedTitle = collectedTitle || String(options.title || "");
-          options = {
-            ...options,
-            batchCount: missingCount,
-            previousQuestions: [...options.previousQuestions, ...uniqueQuestions.map(q => q.question)]
-          };
-        }
-
-        varietyRetries++;
-        formatCorrection = `\nIMPORTANT REPLACEMENT REQUEST (attempt ${varietyRetries} of ${maxVarietyRetries}): Your previous response contained duplicate or rephrased questions. ${uniqueQuestions.length > 0 ? `Keep the ${uniqueQuestions.length} valid questions already accepted and generate EXACTLY ${missingCount} NEW replacement question(s).` : `Regenerate the requested ${options.batchCount} question(s) with entirely different learning targets.`} Do not repeat, paraphrase, reverse, or lightly modify any earlier question. Test different facts, concepts, skills, or reasoning tasks supported by the reviewer. Return a complete JSON object using the requested question format.\n`;
-        transientRetries = 0;
-        formatRetries = 0;
-        console.warn(`${options.provider} (${options.model}) detected duplicates; requesting ${missingCount} replacement question(s), attempt ${varietyRetries} of ${maxVarietyRetries}.`);
-        continue;
-      }
-
-      if (varietyError) {
-        const incomplete = new Error("Hindi makabuo ng sapat na magkakaibang questions matapos ang ilang replacement attempts. Pakisubukan ulit o dagdagan ang reviewer content.");
-        incomplete.status = 502;
-        throw incomplete;
       }
       const retryable = [408, 429, 500, 502, 503, 504].includes(error.status);
-      if (!retryable || transientRetries >= maxTransientRetries) {
-        // Provider failover is handled at the whole-quiz level in /api/generate.
-        throw error;
-      }
+      if (!retryable || transientRetries >= maxTransientRetries) throw error;
       const delayMs = getRetryDelayMs(error, transientRetries);
       transientRetries += 1;
-      console.warn(`${options.provider} (${options.model}) returned ${error.status}; retrying in ${delayMs}ms.`);
+      console.warn(options.provider + " (" + options.model + ") returned " + error.status + "; retrying the full quiz request in " + delayMs + "ms.");
       await sleep(delayMs);
     }
   }
 }
-
 async function extractImageReviewerText(images) {
   const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   const parts = [{
@@ -500,32 +369,10 @@ app.post("/api/generate", async (req, res) => {
 
     const allowed = ["Multiple Choice", "Identification", "True/False", "Mixed"];
     const type = allowed.includes(questionType) ? questionType : "Mixed";
-    const batchSize = 10;
     const runCompleteQuiz = async (activeProvider) => {
-      const generatedQuestions = [];
-      let generatedTitle = String(title || "New Quiz");
-      let acceptedRephrasedCount = 0;
-
-      for (let offset = 0; offset < requestedCount; offset += batchSize) {
-        const batchCount = Math.min(batchSize, requestedCount - offset);
-        const batchOptions = {
-          reviewerText: combinedReviewerText,
-          type,
-          title,
-          batchCount,
-          previousQuestions: generatedQuestions.map(q => ({ learningTarget: q.learningTarget, question: q.question })),
-          maxAllowedDuplicates: Math.max(0, 3 - acceptedRephrasedCount)
-        };
-        const batch = await requestWithRetry({ ...batchOptions, ...activeProvider });
-        if (offset === 0) generatedTitle = batch.title;
-        generatedQuestions.push(...batch.questions);
-        acceptedRephrasedCount += Number(batch.duplicateCount || 0);
-      }
-
-      if (generatedQuestions.length !== requestedCount) {
-        throw new Error(`Hindi tugma ang bilang ng questions. Requested: ${requestedCount}; generated: ${generatedQuestions.length}.`);
-      }
-      return { title: generatedTitle, questions: generatedQuestions };
+      const batch = await requestWithRetry({ reviewerText: combinedReviewerText, type, title, batchCount: requestedCount, ...activeProvider });
+      if (batch.questions.length !== requestedCount) throw new Error("Hindi tugma ang bilang ng questions. Requested: " + requestedCount + "; generated: " + batch.questions.length + ". Walang na-save.");
+      return { title: batch.title, questions: batch.questions };
     };
 
     let completedQuiz;
@@ -538,9 +385,8 @@ app.post("/api/generate", async (req, res) => {
       if (providerConfig.provider !== "groq" || !geminiConfigured || !quotaOrAvailability) throw primaryError;
 
       const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-      console.warn(`Groq primary failed (${primaryError.message}). Discarding its partial quiz and asking Gemini to generate a completely NEW quiz of ${requestedCount} questions from the reviewer.`);
-      // Deliberately restart from zero: Gemini must create a fresh, complete quiz,
-      // not continue or fill gaps in Groq's partially generated quiz.
+      console.warn("Groq primary unavailable (" + primaryError.message + "). Gemini backup will generate the entire quiz of " + requestedCount + " questions.");
+      // Sequential failover: backup starts only after primary failure and owns the full quiz.
       completedQuiz = await runCompleteQuiz({ provider: "gemini", model: geminiModel });
     }
 
