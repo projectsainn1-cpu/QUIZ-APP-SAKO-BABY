@@ -141,6 +141,7 @@ Return ONLY valid JSON, no markdown, in this schema:
 {"title":"short quiz title","questions":[{"type":"Multiple Choice|Identification|True/False","learningTarget":"specific fact or skill tested","question":"...","choices":["..."],"answer":"...","explanation":"..."}]}
 
 Do not stop early. Every question must have a non-empty question and answer. For Identification, omit choices. Keep explanations helpful and concise.
+Do not repeat or paraphrase any existing questions below. Generate fresh questions covering other source-supported facts. Existing questions: ${previousQuestions.map((q, i) => `${i + 1}. ${String(q.question || "").slice(0, 300)}`).join("\n")}
 QUESTION QUALITY:
 - Make a good-faith effort to cover different sections and facts in the reviewer.
 - Keep every question grounded in the supplied reviewer; do not invent facts to reach the requested count.
