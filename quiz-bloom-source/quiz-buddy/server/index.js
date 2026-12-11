@@ -381,9 +381,9 @@ app.post("/api/generate", async (req, res) => {
     const supportedDifficulties = ["Easy", "Medium", "Hard", "Very Hard"];
     const level = supportedDifficulties.includes(difficulty) ? difficulty : "Medium";
     const runCompleteQuiz = async (activeProvider) => {
-      const batch = await requestWithRetry({ reviewerText: combinedReviewerText, type, title, batchCount: requestedCount, difficulty: level, ...activeProvider });
+      const batch = await requestWithRetry({ reviewerText: combinedReviewerText, type, title, batchCount: requestedCount, difficulty: level, previousQuestions, ...activeProvider });
       if (batch.questions.length !== requestedCount) throw new Error("Hindi tugma ang bilang ng questions. Requested: " + requestedCount + "; generated: " + batch.questions.length + ". Walang na-save.");
-      return { title: batch.title, questions: batch.questions, difficulty: level };
+      return { title: batch.title, questions: batch.questions, difficulty: level, incomplete: batch.incomplete === true };
     };
 
     let completedQuiz;
