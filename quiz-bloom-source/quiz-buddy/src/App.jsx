@@ -29,7 +29,7 @@ export default function App() {
   const [quizTitle, setQuizTitle] = useState("");
   const [count, setCount] = useState(10);
   const [type, setType] = useState("Mixed");
-  const [difficulty, setDifficulty] = useState("Medium");
+  const [difficulty, setDifficulty] = useState("Medium");\n  const [generationDraft, setGenerationDraft] = useState(null);
   const [activeQuiz, setActiveQuiz] = useState(null);
   const [questionIndex, setQuestionIndex] = useState(0);
   const [selected, setSelected] = useState("");
@@ -236,9 +236,41 @@ export default function App() {
       await cacheQuiz(data);
       setQuizzes(prev => [data, ...prev.filter(q => q.id !== data.id)]);
       setPdfFiles([]); setImageFiles([]); e.target.reset(); setQuizTitle("");
-      setNotice("Quiz generated at na-save sa cloud library!");
+      setNotice(data.generation_complete ? "Kumpleto ang quiz at na-save sa cloud library!" : `Partial quiz: ${body.questions.length}/${count} questions. Na-save muna sa device; gamitin ang Generate More para ituloy.`);
       setTab("library");
     } catch (e) { setNotice(e.message); }
+    finally { generateInProgressRef.current = false; setLoading(false); }
+  }
+
+  async function generateMoreQuestions(quiz) {
+    if (!online || loading || generateInProgressRef.current) return;
+    const context = quiz.generation_context;
+    const target = Number(quiz.requested_count || quiz.question_count || 0);
+    const existing = Array.isArray(quiz.questions) ? quiz.questions : [];
+    const remaining = target - existing.length;
+    if (!context?.reviewerText || remaining <= 0) { setNotice("Wala nang kulang na questions o nawawala ang generation source."); return; }
+    generateInProgressRef.current = true; setLoading(true);
+    setNotice(`Gumagawa ng natitirang ${remaining} questions...`);
+    try {
+      const response = await fetch("/api/generate", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reviewerText: context.reviewerText, questionCount: remaining, questionType: context.questionType, difficulty: context.difficulty, title: context.title, previousQuestions: existing }) });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "Hindi maituloy ang generation.");
+      if (!Array.isArray(body.questions) || !body.questions.length) throw new Error("Walang bagong valid questions na nabuo.");
+      const additions = body.questions.map((q, i) => ({ ...q, id: uid() }));
+      const combined = [...existing, ...additions].slice(0, target);
+      const complete = combined.length >= target && body.incomplete !== true;
+      const updated = { ...quiz, questions: combined, question_count: combined.length, generation_complete: complete };
+      if (complete && session?.user?.id) {
+        const cloudQuiz = { ...updated }; delete cloudQuiz.requested_count; delete cloudQuiz.generation_complete; delete cloudQuiz.generation_context;
+        const { data, error } = await supabase.from("quizzes").insert(cloudQuiz).select().single();
+        if (error) throw error;
+        Object.assign(updated, data, { requested_count: target, generation_complete: true });
+      }
+      await cacheQuiz(updated);
+      setQuizzes(prev => prev.map(q => q.id === quiz.id ? updated : q));
+      setNotice(complete ? "Kumpleto na ang quiz at na-save sa cloud library!" : `Nadagdagan ang quiz: ${combined.length}/${target}. Puwede pang pindutin ang Generate More.`);
+    } catch (error) { setNotice(error.message || "Hindi maituloy ang generation."); }
     finally { generateInProgressRef.current = false; setLoading(false); }
   }
 
@@ -480,7 +512,7 @@ export default function App() {
             <div className="quiz-grid">{quizzes.map(q=><article className="quiz-card" key={q.id}>
               <div className="card-icon">✧</div><div className="quiz-card-body"><h3>{q.title}</h3><p className="muted">{q.question_count || q.questions?.length || 0} questions · {new Date(q.created_at).toLocaleDateString()}</p>
               <div className="mini-stats">{stats[q.id]?.length || 0} attempt{stats[q.id]?.length===1?"":"s"} {q.offlineSaved && <span className="saved-tag">✓ Offline saved</span>}</div>
-              <div className="card-actions"><button className="primary compact" onClick={()=>startQuiz(q)}>Take quiz</button><button className="secondary compact" onClick={()=>downloadOffline(q)}>↓ Offline</button><button className="icon-btn" title="Delete quiz" onClick={()=>deleteQuiz(q)}>⌫</button></div>
+              <div className="card-actions"><button className="primary compact" onClick={()=>startQuiz(q)}>Take quiz</button>{q.generation_complete===false && <button className="secondary compact" disabled={loading || !online} onClick={()=>generateMoreQuestions(q)}>＋ Generate More ({Math.max(0,(q.requested_count||q.question_count)-q.questions.length)} left)</button>}<button className="secondary compact" onClick={()=>downloadOffline(q)}>↓ Offline</button><button className="icon-btn" title="Delete quiz" onClick={()=>deleteQuiz(q)}>⌫</button></div>
               </div></article>)}</div>}
         </section>}
 
