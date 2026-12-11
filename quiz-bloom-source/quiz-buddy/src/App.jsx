@@ -18,6 +18,8 @@ export default function App() {
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
   const [pdfFiles, setPdfFiles] = useState([]);
+  const [importPdf, setImportPdf] = useState(null);
+  const [importTitle, setImportTitle] = useState("");
   const [imageFiles, setImageFiles] = useState([]);
   const [codeFile, setCodeFile] = useState(null);
   const [codeImageFiles, setCodeImageFiles] = useState([]);
@@ -140,6 +142,41 @@ export default function App() {
       }
     } catch (e) { setNotice(e.message); }
     finally { setAuthBusy(false); }
+  }
+
+  async function importPdfQuiz(e) {
+    e.preventDefault();
+    if (!importPdf) { setNotice("Pumili muna ng PDF reviewer."); return; }
+    if (!importPdf.name.toLowerCase().endsWith(".pdf") && importPdf.type !== "application/pdf") { setNotice("PDF file lang ang puwedeng i-import."); return; }
+    if (importPdf.size > 25 * 1024 * 1024) { setNotice("Maximum 25 MB ang PDF."); return; }
+    setLoading(true); setNotice("");
+    try {
+      const extractedText = await extractPdfText(importPdf);
+      const questions = parseImportedPdfQuestions(extractedText);
+      if (!questions.length) throw new Error("Walang ma-extract na numbered questions. Siguraduhing selectable text ang PDF at may malinaw na numbering.");
+      if (questions.some(q => !q.answer)) throw new Error("May questions na walang nakitang answer key. Hindi muna in-import para hindi mali ang scoring. Ilagay ang sagot sa PDF (hal. Answer: B) at subukan ulit.");
+      const quiz = {
+        id: uid(), user_id: session?.user?.id || "offline-import",
+        title: importTitle.trim() || importPdf.name.replace(/\.pdf$/i, ""),
+        source_name: importPdf.name, question_count: questions.length,
+        questions, created_at: new Date().toISOString(), importedFromPdf: true
+      };
+      await cacheQuiz(quiz);
+      setQuizzes(prev => [quiz, ...prev.filter(q => q.id !== quiz.id)]);
+      if (navigator.onLine && supabase && session?.user?.id) {
+        const { data, error } = await supabase.from("quizzes").insert(quiz).select().single();
+        if (!error && data) {
+          await cacheQuiz(data);
+          setQuizzes(prev => [data, ...prev.filter(q => q.id !== data.id)]);
+        } else {
+          console.warn("Imported quiz saved offline; cloud copy was not created", error);
+        }
+      }
+      setImportPdf(null); setImportTitle(""); e.target.reset();
+      setNotice(`Na-import ang ${questions.length} questions mula sa PDF at na-save offline sa device na ito.`);
+      setTab("library");
+    } catch (error) { setNotice(error.message || "Hindi ma-import ang PDF."); }
+    finally { setLoading(false); }
   }
 
   async function generateQuiz(e) {
@@ -427,7 +464,7 @@ export default function App() {
 
         <nav className="tabs">
           <button className={tab==="library"?"active":""} onClick={()=>setTab("library")}>Library</button>
-          <button className={tab==="create"?"active":""} onClick={()=>setTab("create")}>＋ Create</button>
+          <button className={tab==="create"?"active":""} onClick={()=>setTab("create")}>＋ Create</button>\n          <button className={tab==="upload"?"active":""} onClick={()=>setTab("upload")}>＋ Upload</button>
           <button className={tab==="code"?"active":""} onClick={()=>setTab("code")}>{"<>"} Code Quiz</button>
           <button className={tab==="history"?"active":""} onClick={()=>setTab("history")}>History</button>
         </nav>
@@ -454,6 +491,15 @@ export default function App() {
             <label>Question type<select value={type} onChange={e=>setType(e.target.value)}>{TYPES.map(t=><option key={t}>{t}</option>)}</select></label></div>
             <button className="primary" disabled={loading || !online}>{loading?"Reading files and generating...":"✦ Generate quiz"}</button>
             {!online && <small className="muted">AI generation needs internet. Your downloaded quizzes still work offline.</small>}
+          </form>
+        </section>}
+        {tab==="upload" && <section className="panel stack">
+          <div><p className="eyebrow">PDF QUIZ IMPORT</p><h2>Import an existing quiz</h2><p className="muted">I-upload ang quiz PDF mula sa ChatGPT, Gemini, o sariling reviewer. I-e-extract ang questions at item types; hindi gagawa ng bagong tanong ang AI.</p></div>
+          <form onSubmit={importPdfQuiz} className="stack">
+            <label className="upload-box"><span className="upload-icon">↑</span><strong>{importPdf ? importPdf.name : "Choose quiz PDF"}</strong><small>PDF · maximum 25 MB · kailangan may answer key</small><input type="file" accept="application/pdf,.pdf" onChange={e=>setImportPdf(e.target.files?.[0]||null)}/></label>
+            <label>Quiz title <input value={importTitle} onChange={e=>setImportTitle(e.target.value)} placeholder="Optional quiz title"/></label>
+            <button className="primary" disabled={loading || !importPdf}>{loading?"Extracting questions...":"Import and save offline"}</button>
+            <small className="muted">Ang imported quiz ay mase-save sa device at puwedeng laruin offline. Mas accurate ang extraction kung selectable text ang PDF; scanned/image-only PDF ay hindi pa supported.</small>
           </form>
         </section>}
         {tab==="code" && <section className="panel stack">
@@ -504,6 +550,53 @@ export default function App() {
       <footer>Made with care for your study days ♡</footer>
     </div>
   );
+}
+
+function parseImportedPdfQuestions(text) {
+  const lines = String(text || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const starts = [];
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(/^(?:Q(?:uestion)?\s*)?(\d{1,3})[.)\-:]\s*(.+)$/i);
+    if (match) starts.push({ index: i, number: Number(match[1]), first: match[2] });
+  }
+  if (!starts.length) return [];
+  const result = [];
+  for (let n = 0; n < starts.length; n++) {
+    const block = [starts[n].first, ...lines.slice(starts[n].index + 1, starts[n + 1]?.index ?? lines.length)];
+    const options = [];
+    let questionParts = [];
+    let answer = "";
+    let explanation = "";
+    let type = "Identification";
+    for (const line of block) {
+      const option = line.match(/^([A-D])\s*[).:]\s*(.+)$/i);
+      const answerMatch = line.match(/^(?:correct\s+)?answer\s*[:\-]\s*(.+)$/i);
+      const explanationMatch = line.match(/^(?:explanation|rationale)\s*[:\-]\s*(.+)$/i);
+      if (option) { options.push({ key: option[1].toUpperCase(), text: option[2].trim() }); type = "Multiple Choice"; }
+      else if (answerMatch) answer = answerMatch[1].trim().replace(/^([A-D])\s*[).:]?\s*/i, "$1");
+      else if (explanationMatch) explanation = explanationMatch[1].trim();
+      else if (/^(true|false)$/i.test(line) && type !== "Multiple Choice") { type = "True/False"; options.push({ key: line.toLowerCase(), text: line }); }
+      else if (/^(identification|identify|enumeration|essay|short answer)\s*[:\-]/i.test(line)) {
+        const kind = line.split(/[:\-]/)[0].toLowerCase();
+        type = kind === "enumeration" ? "Enumeration" : kind === "essay" ? "Essay" : kind === "short answer" ? "Short Answer" : "Identification";
+        questionParts.push(line.replace(/^[^:\-]+[:\-]\s*/, ""));
+      } else if (!/^(page\s+\d+|answer key|answers?)$/i.test(line)) questionParts.push(line);
+    }
+    if (!answer) {
+      const inline = questionParts.join(" ").match(/(?:Answer|Correct Answer)\s*[:\-]\s*(.+)$/i);
+      if (inline) answer = inline[1].trim();
+    }
+    if (options.length && answer) {
+      const answerLetter = answer.match(/^([A-D])(?:\b|[).:])/i);
+      if (answerLetter) answer = options.find(o => o.key === answerLetter[1].toUpperCase())?.text || answer;
+      type = "Multiple Choice";
+    } else if (/^(true|false)$/i.test(answer)) type = "True/False";
+    result.push({
+      id: uid(), type, question: questionParts.join(" ").replace(/\s+/g, " ").trim(),
+      choices: options.map(o => o.text), answer, explanation, responseMode: options.length ? "mcq" : "typed"
+    });
+  }
+  return result.filter(q => q.question && q.answer);
 }
 
 function DiagramView({diagram}) {
