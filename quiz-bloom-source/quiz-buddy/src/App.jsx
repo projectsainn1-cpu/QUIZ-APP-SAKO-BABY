@@ -29,7 +29,7 @@ export default function App() {
   const [quizTitle, setQuizTitle] = useState("");
   const [count, setCount] = useState(10);
   const [type, setType] = useState("Mixed");
-  const [difficulty, setDifficulty] = useState("Medium");\n  const [generationDraft, setGenerationDraft] = useState(null);
+  const [difficulty, setDifficulty] = useState("Medium");
   const [activeQuiz, setActiveQuiz] = useState(null);
   const [questionIndex, setQuestionIndex] = useState(0);
   const [selected, setSelected] = useState("");
