@@ -124,7 +124,7 @@ function getReviewerExcerpt(source, maxChars = 14000) {
   return segments.join(marker);
 }
 
-async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, formatCorrection = "" }) {
+async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, difficulty = "Medium", formatCorrection = "" }) {
   const prompt = `
 You are an expert educational quiz writer. Use ONLY the supplied reviewer text as the source. Preserve source wording, labels, names, item order, list order, and sequence exactly whenever the question asks for ordered elements, steps, stages, components, or a process.
 
