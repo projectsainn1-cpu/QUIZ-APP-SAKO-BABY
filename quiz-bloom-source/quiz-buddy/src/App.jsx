@@ -29,6 +29,7 @@ export default function App() {
   const [quizTitle, setQuizTitle] = useState("");
   const [count, setCount] = useState(10);
   const [type, setType] = useState("Mixed");
+  const [difficulty, setDifficulty] = useState("Medium");
   const [activeQuiz, setActiveQuiz] = useState(null);
   const [questionIndex, setQuestionIndex] = useState(0);
   const [selected, setSelected] = useState("");
@@ -209,7 +210,7 @@ export default function App() {
       const sourceTitle = quizTitle || pdfFiles[0]?.name?.replace(/\.pdf$/i, "") || imageFiles[0]?.name?.replace(/\.[^.]+$/, "") || "Picture Reviewer";
       const response = await fetch("/api/generate", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reviewerText: text, images, questionCount: count, questionType: type, title: sourceTitle })
+        body: JSON.stringify({ reviewerText: text, images, questionCount: count, questionType: type, difficulty, title: sourceTitle })
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Hindi nakagawa ng quiz.");
@@ -493,6 +494,7 @@ export default function App() {
             <label>Quiz title <input value={quizTitle} onChange={e=>setQuizTitle(e.target.value)} placeholder="e.g. Biology Chapter 1"/></label>
             <div className="form-row"><label>Number of questions<select value={count} onChange={e=>setCount(Number(e.target.value))}>{[5,10,25,30,40,50,75,100].map(n=><option key={n} value={n}>{n}</option>)}</select></label>
             <label>Question type<select value={type} onChange={e=>setType(e.target.value)}>{TYPES.map(t=><option key={t}>{t}</option>)}</select></label></div>
+            <label>Difficulty level<select value={difficulty} onChange={e=>setDifficulty(e.target.value)}><option>Easy</option><option>Medium</option><option>Hard</option><option>Very Hard</option></select><small className="muted">Piliin kung gaano kahirap ang mga tanong; mananatiling naka-base sa uploaded reviewer ang quiz.</small></label>
             <button className="primary" disabled={loading || !online}>{loading?"Reading files and generating...":"✦ Generate quiz"}</button>
             {!online && <small className="muted">AI generation needs internet. Your downloaded quizzes still work offline.</small>}
           </form>

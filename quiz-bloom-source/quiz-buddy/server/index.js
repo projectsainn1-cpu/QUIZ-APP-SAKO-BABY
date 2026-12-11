@@ -128,7 +128,7 @@ async function requestQuestionBatch({ provider, model, reviewerText, type, title
   const prompt = `
 You are an expert educational quiz writer. Use ONLY the supplied reviewer text as the source. Preserve source wording, labels, names, item order, list order, and sequence exactly whenever the question asks for ordered elements, steps, stages, components, or a process.
 
-Create EXACTLY ${batchCount} complete questions in this response. Requested type: ${type}.
+Create EXACTLY ${batchCount} complete questions in this response. Requested type: ${type}. Difficulty level: ${difficulty || "Medium"}.\n\nDIFFICULTY REQUIREMENTS (follow strictly):\n- Easy: direct recall, basic definitions, identify clearly stated facts, simple one-step questions.\n- Medium: explain meaning or purpose, compare related concepts, apply a concept to a familiar example, or make a short inference.\n- Hard: multi-step reasoning, analyze relationships, distinguish close concepts, interpret examples/diagrams, or combine multiple facts from the reviewer.\n- Very Hard: challenging multi-step analysis, nuanced distinctions, connect several parts of the reviewer, or solve complex source-grounded scenarios.\n- Increase reasoning complexity, not obscurity or trick wording. Every answer must still be directly supported by the reviewer; never import outside facts or invent details. Preserve exact source order whenever sequence is part of the answer.
 FORMAT RULES (mandatory):
 - If Requested type is "Multiple Choice", EVERY question.type MUST be exactly "Multiple Choice". Each question MUST contain exactly 4 distinct, non-empty choices, and answer MUST exactly match one choice. Do not output Identification or True/False.
 - If Requested type is "Identification", EVERY question.type MUST be exactly "Identification". Omit the choices property entirely. Do not output Multiple Choice or True/False.
@@ -322,7 +322,7 @@ async function extractImageReviewerText(images) {
 
 app.post("/api/generate", async (req, res) => {
   try {
-    const { reviewerText, images = [], questionCount, questionType, title } = req.body || {};
+    const { reviewerText, images = [], questionCount, questionType, difficulty = "Medium", title } = req.body || {};
     const geminiConfigured = Boolean(process.env.GEMINI_API_KEY_2);
     const groqConfigured = Boolean(process.env.GROQ_API_KEY);
     let providerConfig = groqConfigured
@@ -372,9 +372,9 @@ app.post("/api/generate", async (req, res) => {
     const allowed = ["Multiple Choice", "Identification", "True/False", "Mixed"];
     const type = allowed.includes(questionType) ? questionType : "Mixed";
     const runCompleteQuiz = async (activeProvider) => {
-      const batch = await requestWithRetry({ reviewerText: combinedReviewerText, type, title, batchCount: requestedCount, ...activeProvider });
+      const batch = await requestWithRetry({ reviewerText: combinedReviewerText, type, title, batchCount: requestedCount, difficulty: level, ...activeProvider });
       if (batch.questions.length !== requestedCount) throw new Error("Hindi tugma ang bilang ng questions. Requested: " + requestedCount + "; generated: " + batch.questions.length + ". Walang na-save.");
-      return { title: batch.title, questions: batch.questions };
+      return { title: batch.title, questions: batch.questions, difficulty: level };
     };
 
     let completedQuiz;
