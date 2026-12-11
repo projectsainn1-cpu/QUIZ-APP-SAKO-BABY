@@ -467,7 +467,8 @@ export default function App() {
 
         <nav className="tabs">
           <button className={tab==="library"?"active":""} onClick={()=>setTab("library")}>Library</button>
-          <button className={tab==="create"?"active":""} onClick={()=>setTab("create")}>＋ Create</button>\n          <button className={tab==="upload"?"active":""} onClick={()=>setTab("upload")}>＋ Upload</button>
+          <button className={tab==="create"?"active":""} onClick={()=>setTab("create")}>＋ Create</button>
+          <button className={tab==="upload"?"active":""} onClick={()=>setTab("upload")}>＋ Upload</button>
           <button className={tab==="code"?"active":""} onClick={()=>setTab("code")}>{"<>"} Code Quiz</button>
           <button className={tab==="history"?"active":""} onClick={()=>setTab("history")}>History</button>
         </nav>
