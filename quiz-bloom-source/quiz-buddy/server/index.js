@@ -141,12 +141,10 @@ Return ONLY valid JSON, no markdown, in this schema:
 {"title":"short quiz title","questions":[{"type":"Multiple Choice|Identification|True/False","learningTarget":"specific fact or skill tested","question":"...","choices":["..."],"answer":"...","explanation":"..."}]}
 
 Do not stop early. Every question must have a non-empty question and answer. For Identification, omit choices. Keep explanations helpful and concise.
-QUESTION VARIETY IS CRITICAL:
-- Every question must test a DIFFERENT learning target, fact, concept, example, or reasoning skill from every other question. Include a truthful, specific learningTarget label for each question; do not disguise the same target with a different label.
-- Do not ask the same fact in a different sentence, swap names/numbers, reverse the wording, or turn an MCQ into Identification/True-False to disguise a repeat.
-- Vary the cognitive task: definition, purpose, comparison, cause/effect, sequence, application to a new example, interpretation, or consequence, but only when the source supports it.
-- Cover different sections and details of the reviewer instead of repeatedly testing its most obvious points.
-- If the source does not support enough distinct questions, do not invent content; return only source-supported questions.
+QUESTION QUALITY:
+- Make a good-faith effort to cover different sections and facts in the reviewer.
+- Keep every question grounded in the supplied reviewer; do not invent facts to reach the requested count.
+- Do not run a separate duplicate-detection/replacement pass after generation.
 
 Quiz title hint: ${String(title || "Reviewer Quiz").slice(0, 100)}
 
@@ -258,14 +256,6 @@ ${getReviewerExcerpt(reviewerText, 14000)}
   }
 
   const duplicateCount = 0;
-
-  if (questions.length !== batchCount) {
-    const error = new Error(`${provider === "groq" ? "Groq" : "Gemini"} generated ${questions.length} of ${batchCount} requested questions in this batch.`);
-    error.code = "INCOMPLETE_QUESTION_BATCH";
-    error.partialQuestions = questions;
-    error.partialTitle = String(parsed.title || title || "New Quiz");
-    throw error;
-  }
 
   return {
     title: String(parsed.title || title || "New Quiz"),
