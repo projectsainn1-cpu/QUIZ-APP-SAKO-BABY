@@ -248,7 +248,14 @@ ${getReviewerExcerpt(reviewerText, 14000)}
     }
   });
 
-  if (questions.length !== batchCount) {
+  // If the model returns more valid questions than requested, keep the first
+  // requested number in their original order. Extra valid items must not fail
+  // quiz generation. If fewer pass validation, report the shortfall.
+  if (questions.length > batchCount) {
+    questions.length = batchCount;
+  }
+
+  if (questions.length < batchCount) {
     const error = new Error(`Only ${questions.length} of ${batchCount} questions passed validation; ${rejectedReasons.length} item(s) need replacement.`);
     error.code = "INVALID_QUESTION_BATCH_ITEMS";
     error.partialQuestions = questions;
