@@ -158,7 +158,7 @@ ${getReviewerExcerpt(reviewerText, 14000)}
     ? await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": `Bearer ${process.env.GROQ_API_KEY}` },
-        body: JSON.stringify({ model, messages: [{ role: "system", content: "You create accurate educational quizzes and return one complete valid JSON object only. Never truncate the JSON." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: Math.min(16384, Math.max(4096, batchCount * 220)), response_format: { type: "json_object" } })
+        body: JSON.stringify({ model, messages: [{ role: "system", content: "You create accurate educational quizzes and return one complete valid JSON object only. Never truncate the JSON." }, { role: "user", content: prompt }], temperature: 0.15, max_completion_tokens: Math.min(16384, Math.max(4096, batchCount * 220)) })
       })
     : await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: "POST",
@@ -385,7 +385,7 @@ app.post("/api/generate", async (req, res) => {
     } catch (primaryError) {
       const quotaOrAvailability = primaryError.status === 429 ||
         primaryError.status === 503 ||
-        /rate.?limit|quota|too many requests|billing|capacity|temporarily unavailable/i.test(primaryError.message || "");
+        /rate.?limit|quota|too many requests|billing|capacity|temporarily unavailable|failed to validate json|failed_generation|provider_json_validation/i.test(primaryError.message || "") || primaryError.code === "PROVIDER_JSON_VALIDATION";
       if (providerConfig.provider !== "groq" || !geminiConfigured || !quotaOrAvailability) throw primaryError;
 
       const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
