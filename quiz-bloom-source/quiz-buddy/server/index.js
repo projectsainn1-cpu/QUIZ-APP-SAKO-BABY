@@ -124,7 +124,7 @@ function getReviewerExcerpt(source, maxChars = 14000) {
   return segments.join(marker);
 }
 
-async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, difficulty = "Medium", formatCorrection = "" }) {
+async function requestQuestionBatch({ provider, model, reviewerText, type, title, batchCount, difficulty = "Medium", formatCorrection = "", previousQuestions = [] }) {
   const prompt = `
 You are an expert educational quiz writer. Use ONLY the supplied reviewer text as the source. Preserve source wording, labels, names, item order, list order, and sequence exactly whenever the question asks for ordered elements, steps, stages, components, or a process.
 
@@ -291,7 +291,7 @@ async function requestWithRetry(options) {
         continue;
       }
       const retryable = [408, 429, 500, 502, 503, 504].includes(error.status);
-      if (!retryable || transientRetries >= maxTransientRetries) throw error;
+      if (Array.isArray(error.partialQuestions) && error.partialQuestions.length) return { title: error.partialTitle || options.title || "New Quiz", questions: error.partialQuestions, provider: options.provider, model: options.model, incomplete: true };\n      if (!retryable || transientRetries >= maxTransientRetries) throw error;
       const delayMs = getRetryDelayMs(error, transientRetries);
       transientRetries += 1;
       console.warn(options.provider + " (" + options.model + ") returned " + error.status + "; retrying the full quiz request in " + delayMs + "ms.");
@@ -329,7 +329,7 @@ async function extractImageReviewerText(images) {
 
 app.post("/api/generate", async (req, res) => {
   try {
-    const { reviewerText, images = [], questionCount, questionType, difficulty = "Medium", title } = req.body || {};
+    const { reviewerText, images = [], questionCount, questionType, difficulty = "Medium", title, previousQuestions = [] } = req.body || {};
     const geminiConfigured = Boolean(process.env.GEMINI_API_KEY_2);
     const groqConfigured = Boolean(process.env.GROQ_API_KEY);
     let providerConfig = groqConfigured
