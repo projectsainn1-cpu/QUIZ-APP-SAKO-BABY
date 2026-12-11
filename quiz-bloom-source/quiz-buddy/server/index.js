@@ -292,7 +292,8 @@ async function requestWithRetry(options) {
         continue;
       }
       const retryable = [408, 429, 500, 502, 503, 504].includes(error.status);
-      if (Array.isArray(error.partialQuestions) && error.partialQuestions.length) return { title: error.partialTitle || options.title || "New Quiz", questions: error.partialQuestions, provider: options.provider, model: options.model, incomplete: true };\n      if (!retryable || transientRetries >= maxTransientRetries) throw error;
+      if (Array.isArray(error.partialQuestions) && error.partialQuestions.length) return { title: error.partialTitle || options.title || "New Quiz", questions: error.partialQuestions, provider: options.provider, model: options.model, incomplete: true };
+      if (!retryable || transientRetries >= maxTransientRetries) throw error;
       const delayMs = getRetryDelayMs(error, transientRetries);
       transientRetries += 1;
       console.warn(options.provider + " (" + options.model + ") returned " + error.status + "; retrying the full quiz request in " + delayMs + "ms.");
