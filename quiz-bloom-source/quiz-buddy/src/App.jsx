@@ -214,9 +214,7 @@ export default function App() {
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Hindi nakagawa ng quiz.");
-      if (!Array.isArray(body.questions) || body.questions.length !== count) {
-        throw new Error(`Humiling ka ng ${count} questions pero ${body.questions?.length || 0} lang ang nabuo. Walang quiz na na-save; subukan ulit.`);
-      }
+      if (!Array.isArray(body.questions) || !body.questions.length) throw new Error("Walang valid questions na nabuo. Subukan ulit.");
       if (type !== "Mixed") {
         const normalizeType = value => String(value || "").trim().toLowerCase().replace(/[ _-]+/g, " ");
         const expectedType = normalizeType(type);
@@ -228,11 +226,11 @@ export default function App() {
       const newQuiz = {
         id: uid(), user_id: session.user.id, title: body.title || sourceTitle,
         source_name: [...pdfFiles.map(pdf => pdf.name), ...imageFiles.map(image => image.name)].filter(Boolean).join(", "),
-        question_count: body.questions.length, questions: body.questions,
+        question_count: body.questions.length, questions: body.questions, requested_count: count, generation_complete: body.incomplete !== true && body.questions.length >= count, generation_context: { reviewerText: text, questionType: type, difficulty, title: sourceTitle },
         created_at: new Date().toISOString()
       };
-      const { data, error } = await supabase.from("quizzes").insert(newQuiz).select().single();
-      if (error) throw error;
+      let data = newQuiz;
+      if (newQuiz.generation_complete) { const cloudQuiz = { ...newQuiz }; delete cloudQuiz.requested_count; delete cloudQuiz.generation_complete; delete cloudQuiz.generation_context; const { data: saved, error } = await supabase.from("quizzes").insert(cloudQuiz).select().single(); if (error) throw error; data = { ...saved, requested_count: count, generation_complete: true }; }
       await cacheQuiz(data);
       setQuizzes(prev => [data, ...prev.filter(q => q.id !== data.id)]);
       setPdfFiles([]); setImageFiles([]); e.target.reset(); setQuizTitle("");
