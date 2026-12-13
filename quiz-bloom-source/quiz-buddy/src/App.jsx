@@ -627,37 +627,83 @@ function parseImportedPdfQuestions(text) {
     let answer = "";
     let explanation = "";
     let type = "Identification";
+
     for (const line of block) {
-      const option = line.match(/^([A-D])\s*[).:]\s*(.+)$/i);
       const answerMatch = line.match(/^(?:correct\s+)?answer\s*[:\-]\s*(.+)$/i);
       const explanationMatch = line.match(/^(?:explanation|rationale)\s*[:\-]\s*(.+)$/i);
-      if (option) { options.push({ key: option[1].toUpperCase(), text: option[2].trim() }); type = "Multiple Choice"; }
-      else if (answerMatch) answer = answerMatch[1].trim().replace(/^([A-D])\s*[).:]?\s*/i, "$1");
-      else if (explanationMatch) explanation = explanationMatch[1].trim();
-      else if (/^(true|false)$/i.test(line) && type !== "Multiple Choice") { type = "True/False"; options.push({ key: line.toLowerCase(), text: line }); }
-      else if (/^(identification|identify|enumeration|essay|short answer)\s*[:\-]/i.test(line)) {
+      if (answerMatch) {
+        answer = answerMatch[1].trim();
+        continue;
+      }
+      if (explanationMatch) {
+        explanation = explanationMatch[1].trim();
+        continue;
+      }
+
+      // PDFs often place A–D on separate lines, but some extract all four
+      // choices into one line. Capture both layouts without losing labels.
+      const markers = [...line.matchAll(/(?:^|\s)([A-D])\s*[).:]\s*/gi)];
+      if (markers.length >= 2 || (markers.length === 1 && markers[0].index === 0)) {
+        for (let i = 0; i < markers.length; i++) {
+          const marker = markers[i];
+          const valueStart = marker.index + marker[0].length;
+          const valueEnd = markers[i + 1]?.index ?? line.length;
+          const value = line.slice(valueStart, valueEnd).trim();
+          if (value) options.push({ key: marker[1].toUpperCase(), text: value });
+        }
+        if (options.length) {
+          type = "Multiple Choice";
+          continue;
+        }
+      }
+
+      if (/^(true|false)$/i.test(line) && type !== "Multiple Choice") {
+        type = "True/False";
+        options.push({ key: line.toLowerCase(), text: line });
+      } else if (/^(identification|identify|enumeration|essay|short answer)\s*[:\-]/i.test(line)) {
         const kind = line.split(/[:\-]/)[0].toLowerCase();
         type = kind === "enumeration" ? "Enumeration" : kind === "essay" ? "Essay" : kind === "short answer" ? "Short Answer" : "Identification";
         questionParts.push(line.replace(/^[^:\-]+[:\-]\s*/, ""));
-      } else if (!/^(page\s+\d+|answer key|answers?)$/i.test(line)) questionParts.push(line);
+      } else if (!/^(page\s+\d+|answer key|answers?)$/i.test(line)) {
+        questionParts.push(line);
+      }
     }
+
     if (!answer) {
-      const inline = questionParts.join(" ").match(/(?:Answer|Correct Answer)\s*[:\-]\s*(.+)$/i);
+      const inline = questionParts.join(" ").match(/(?:Correct\s+)?Answer\s*[:\-]\s*(.+)$/i);
       if (inline) answer = inline[1].trim();
     }
-    if (options.length && answer) {
-      const answerLetter = answer.match(/^([A-D])(?:\b|[).:])/i);
-      if (answerLetter) answer = options.find(o => o.key === answerLetter[1].toUpperCase())?.text || answer;
+
+    if (options.length) {
+      // Accept answer keys such as "A", "A.", "A) Mulching", or "A. Mulching".
+      const answerLetter = answer.match(/^([A-D])(?:\s*[).:]\s*|\s*$)/i);
+      const answerText = answer.match(/^([A-D])\s*[).:]\s*(.+)$/i);
+      if (answerLetter) {
+        answer = options.find(o => o.key === answerLetter[1].toUpperCase())?.text || answer;
+      } else if (answerText) {
+        const keyedOption = options.find(o => o.key === answerText[1].toUpperCase());
+        answer = keyedOption?.text || answerText[2].trim();
+      } else {
+        const matchingOption = options.find(o => normalize(o.text) === normalize(answer));
+        if (matchingOption) answer = matchingOption.text;
+      }
       type = "Multiple Choice";
-    } else if (/^(true|false)$/i.test(answer)) type = "True/False";
+    } else if (/^(true|false)$/i.test(answer)) {
+      type = "True/False";
+    }
+
     result.push({
-      id: uid(), type, question: questionParts.join(" ").replace(/\s+/g, " ").trim(),
-      choices: options.map(o => o.text), answer, explanation, responseMode: options.length ? "mcq" : "typed"
+      id: uid(),
+      type,
+      question: questionParts.join(" ").replace(/\s+/g, " ").trim(),
+      choices: options.map(o => o.text),
+      answer,
+      explanation,
+      responseMode: options.length ? "mcq" : "typed"
     });
   }
   return result.filter(q => q.question && q.answer);
 }
-
 function DiagramView({diagram}) {
   const nodes = Array.isArray(diagram?.nodes) ? diagram.nodes : [];
   const edges = Array.isArray(diagram?.edges) ? diagram.edges : [];
