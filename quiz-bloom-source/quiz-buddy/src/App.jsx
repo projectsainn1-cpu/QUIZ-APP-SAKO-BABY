@@ -95,8 +95,17 @@ export default function App() {
       await loadLocal({ force: true });
     } else {
       const cloudQuizzes = quizResult.data || [];
+      const localQuizzes = await getCachedQuizzes();
       for (const quiz of cloudQuizzes) await cacheQuiz(quiz);
-      setQuizzes(cloudQuizzes);
+
+      // Keep device-only imports and offline-created quizzes visible after refresh.
+      // Cloud copies win on duplicate IDs; local-only entries remain in the library.
+      const mergedQuizzes = new Map();
+      for (const quiz of localQuizzes) mergedQuizzes.set(quiz.id, quiz);
+      for (const quiz of cloudQuizzes) mergedQuizzes.set(quiz.id, quiz);
+      setQuizzes([...mergedQuizzes.values()].sort(
+        (a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)
+      ));
     }
 
     if (attemptResult.error) {
@@ -165,17 +174,31 @@ export default function App() {
       };
       await cacheQuiz(quiz);
       setQuizzes(prev => [quiz, ...prev.filter(q => q.id !== quiz.id)]);
+      let cloudSaved = false;
       if (navigator.onLine && supabase && session?.user?.id) {
-        const { data, error } = await supabase.from("quizzes").insert(quiz).select().single();
+        // Persist only fields expected by the quizzes table; keep import metadata locally.
+        const cloudQuiz = {
+          id: quiz.id,
+          user_id: session.user.id,
+          title: quiz.title,
+          questions: quiz.questions,
+          created_at: quiz.created_at
+        };
+        const { data, error } = await supabase.from("quizzes").insert(cloudQuiz).select().single();
         if (!error && data) {
-          await cacheQuiz(data);
-          setQuizzes(prev => [data, ...prev.filter(q => q.id !== data.id)]);
+          cloudSaved = true;
+          const savedQuiz = { ...quiz, ...data, importedFromPdf: true, source_name: quiz.source_name };
+          await cacheQuiz(savedQuiz);
+          setQuizzes(prev => [savedQuiz, ...prev.filter(q => q.id !== savedQuiz.id)]);
         } else {
-          console.warn("Imported quiz saved offline; cloud copy was not created", error);
+          console.warn("Imported quiz remains saved locally; cloud save failed", error);
+          setNotice(`Na-import at na-save sa device ang ${questions.length} questions, pero hindi na-save sa cloud: ${error?.message || "unknown error"}`);
         }
       }
       setImportPdf(null); setImportTitle(""); e.target.reset();
-      setNotice(`Na-import ang ${questions.length} questions mula sa PDF at na-save offline sa device na ito.`);
+      if (cloudSaved) setNotice(`Na-import ang ${questions.length} questions at na-save sa cloud at device na ito.`);
+      else if (!session?.user?.id) setNotice(`Na-import ang ${questions.length} questions at na-save offline sa device na ito. Mag-login para ma-save rin sa cloud.`);
+      else if (!navigator.onLine) setNotice(`Na-import ang ${questions.length} questions at na-save offline sa device na ito. Mag-online para ma-save rin sa cloud.`);
       setTab("library");
     } catch (error) { setNotice(error.message || "Hindi ma-import ang PDF."); }
     finally { setLoading(false); }
