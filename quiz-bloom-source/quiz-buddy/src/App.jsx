@@ -619,12 +619,12 @@ function parseImportedPdfQuestions(text) {
   let expectedInlineNumber = 1;
   for (const rawLine of rawLines) {
     const line = rawLine.replace(/[ \t]+$/g, "");
-    const marker = /(?:^|\\s)(?:_{1,}\\s*)?(\\d{1,3})\\s*[.)\\-:]\\s+(?=\\S)/g;
+    const marker = /(?:^|\s)(?:_{1,}\s*)?(\d{1,3})\s*[.)\-:]\s+(?=\S)/g;
     const matches = [];
     let found;
     while ((found = marker.exec(line)) !== null) {
       if (Number(found[1]) === expectedInlineNumber) {
-        matches.push({ index: found.index + found[0].search(/(?:_{1,}\\s*)?\\d/), number: expectedInlineNumber });
+        matches.push({ index: found.index + found[0].search(/(?:_{1,}\s*)?\d/), number: expectedInlineNumber });
         expectedInlineNumber++;
       }
     }
