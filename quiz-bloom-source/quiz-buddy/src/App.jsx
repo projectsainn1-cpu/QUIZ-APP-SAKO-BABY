@@ -623,25 +623,30 @@ function parseImportedPdfQuestions(text) {
   for (let n = 0; n < starts.length; n++) {
     const block = [starts[n].first, ...lines.slice(starts[n].index + 1, starts[n + 1]?.index ?? lines.length)];
     const options = [];
-    let questionParts = [];
-    let answer = "";
-    let explanation = "";
-    let type = "Identification";
+    const questionParts = [];
+    let answer = "", explanation = "", codeSnippet = "";
+    let type = "Identification", explicitType = false, inCode = false;
+    const codeLines = [];
 
     for (const line of block) {
-      const answerMatch = line.match(/^(?:correct\s+)?answer\s*[:\-]\s*(.+)$/i);
-      const explanationMatch = line.match(/^(?:explanation|rationale)\s*[:\-]\s*(.+)$/i);
-      if (answerMatch) {
-        answer = answerMatch[1].trim();
+      if (/^(?:\x60{3}|~~~)/.test(line)) {
+        inCode = !inCode;
         continue;
       }
-      if (explanationMatch) {
-        explanation = explanationMatch[1].trim();
+      if (inCode) { codeLines.push(line); continue; }
+
+      const answerMatch = line.match(/^(?:correct\s+)?answer\s*[:\-]\s*(.+)$/i);
+      const explanationMatch = line.match(/^(?:explanation|rationale|solution)\s*[:\-]\s*(.+)$/i);
+      if (answerMatch) { answer = answerMatch[1].trim(); continue; }
+      if (explanationMatch) { explanation = explanationMatch[1].trim(); continue; }
+
+      const typeMatch = line.match(/^(?:item\s+)?type\s*[:\-]\s*(.+)$/i);
+      if (typeMatch) {
+        type = normalizeImportedQuestionType(typeMatch[1]);
+        explicitType = true;
         continue;
       }
 
-      // PDFs often place A–D on separate lines, but some extract all four
-      // choices into one line. Capture both layouts without losing labels.
       const markers = [...line.matchAll(/(?:^|\s)([A-D])\s*[).:]\s*/gi)];
       if (markers.length >= 2 || (markers.length === 1 && markers[0].index === 0)) {
         for (let i = 0; i < markers.length; i++) {
@@ -651,36 +656,36 @@ function parseImportedPdfQuestions(text) {
           const value = line.slice(valueStart, valueEnd).trim();
           if (value) options.push({ key: marker[1].toUpperCase(), text: value });
         }
-        if (options.length) {
-          type = "Multiple Choice";
-          continue;
-        }
+        if (options.length) { type = "Multiple Choice"; explicitType = true; continue; }
+      }
+
+      const labelType = line.match(/^(multiple\s+choice|mcq|identification|identify|true\s*\/\s*false|true\s+or\s+false|enumeration|essay|short\s+answer|coding|code\s+(?:analysis|completion|understanding)|cer|claim\s*[-–]\s*evidence\s*[-–]\s*reasoning|tree|graph)\s*[:\-]\s*(.*)$/i);
+      if (labelType) {
+        type = normalizeImportedQuestionType(labelType[1]);
+        explicitType = true;
+        if (labelType[2]) questionParts.push(labelType[2]);
+        continue;
       }
 
       if (/^(true|false)$/i.test(line) && type !== "Multiple Choice") {
         type = "True/False";
         options.push({ key: line.toLowerCase(), text: line });
-      } else if (/^(identification|identify|enumeration|essay|short answer)\s*[:\-]/i.test(line)) {
-        const kind = line.split(/[:\-]/)[0].toLowerCase();
-        type = kind === "enumeration" ? "Enumeration" : kind === "essay" ? "Essay" : kind === "short answer" ? "Short Answer" : "Identification";
-        questionParts.push(line.replace(/^[^:\-]+[:\-]\s*/, ""));
-      } else if (!/^(page\s+\d+|answer key|answers?)$/i.test(line)) {
+      } else {
         questionParts.push(line);
       }
     }
 
+    if (codeLines.length) codeSnippet = codeLines.join("\n");
     if (!answer) {
       const inline = questionParts.join(" ").match(/(?:Correct\s+)?Answer\s*[:\-]\s*(.+)$/i);
       if (inline) answer = inline[1].trim();
     }
 
     if (options.length) {
-      // Accept answer keys such as "A", "A.", "A) Mulching", or "A. Mulching".
       const answerLetter = answer.match(/^([A-D])(?:\s*[).:]\s*|\s*$)/i);
       const answerText = answer.match(/^([A-D])\s*[).:]\s*(.+)$/i);
-      if (answerLetter) {
-        answer = options.find(o => o.key === answerLetter[1].toUpperCase())?.text || answer;
-      } else if (answerText) {
+      if (answerLetter) answer = options.find(o => o.key === answerLetter[1].toUpperCase())?.text || answer;
+      else if (answerText) {
         const keyedOption = options.find(o => o.key === answerText[1].toUpperCase());
         answer = keyedOption?.text || answerText[2].trim();
       } else {
@@ -688,21 +693,37 @@ function parseImportedPdfQuestions(text) {
         if (matchingOption) answer = matchingOption.text;
       }
       type = "Multiple Choice";
-    } else if (/^(true|false)$/i.test(answer)) {
+    } else if (!explicitType && /^(true|false)$/i.test(answer)) {
       type = "True/False";
     }
 
-    result.push({
-      id: uid(),
-      type,
-      question: questionParts.join(" ").replace(/\s+/g, " ").trim(),
+    const question = questionParts.join(" ").replace(/\s+/g, " ").trim();
+    const item = {
+      id: uid(), type, question,
       choices: options.map(o => o.text),
-      answer,
-      explanation,
+      answer, explanation,
       responseMode: options.length ? "mcq" : "typed"
-    });
+    };
+    if (codeSnippet) item.codeSnippet = codeSnippet;
+    result.push(item);
   }
   return result.filter(q => q.question && q.answer);
+}
+
+function normalizeImportedQuestionType(value) {
+  const type = String(value || "").trim().toLowerCase().replace(/[_]+/g, " ").replace(/\s+/g, " ");
+  if (/^(multiple choice|mcq|multiplechoice)$/.test(type)) return "Multiple Choice";
+  if (/^(true\s*\/\s*false|true or false|true false|tf)$/.test(type)) return "True/False";
+  if (/^(identification|identify)$/.test(type)) return "Identification";
+  if (/^(enumeration|list)$/.test(type)) return "Enumeration";
+  if (/^(essay|long answer)$/.test(type)) return "Essay";
+  if (/^(short answer|short response)$/.test(type)) return "Short Answer";
+  if (/^(coding|code|code analysis|code understanding)$/.test(type)) return "Code Understanding";
+  if (/^(code completion|complete the code)$/.test(type)) return "Code Completion";
+  if (/^(cer|claim\s*[-–]\s*evidence\s*[-–]\s*reasoning)$/.test(type)) return "CER";
+  if (/^tree$/.test(type)) return "Tree";
+  if (/^graph$/.test(type)) return "Graph";
+  return String(value || "Identification").trim().slice(0, 80);
 }
 function DiagramView({diagram}) {
   const nodes = Array.isArray(diagram?.nodes) ? diagram.nodes : [];
