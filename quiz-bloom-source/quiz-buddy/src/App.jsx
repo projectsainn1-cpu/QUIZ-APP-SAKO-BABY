@@ -619,12 +619,12 @@ function parseImportedPdfQuestions(text) {
   let expectedInlineNumber = 1;
   for (const rawLine of rawLines) {
     const line = rawLine.replace(/[ \t]+$/g, "");
-    const marker = /(?:^|\s)(?:_{1,}\s*)?(\d{1,3})\s*[.)\-:]\s+(?=\S)/g;
+    const marker = /(?:^|\s)(?:_{1,}\s*)?(?:Q(?:uestion)?\s*)?(\d{1,3})\s*[.)\-:]\s*(?=\S)/gi;
     const matches = [];
     let found;
     while ((found = marker.exec(line)) !== null) {
       if (Number(found[1]) === expectedInlineNumber) {
-        matches.push({ index: found.index + found[0].search(/(?:_{1,}\s*)?\d/), number: expectedInlineNumber });
+        matches.push({ index: found.index + found[0].search(/(?:_{1,}\s*)?(?:Q(?:uestion)?\s*)?\d/i), number: expectedInlineNumber });
         expectedInlineNumber++;
       }
     }
@@ -659,7 +659,6 @@ function parseImportedPdfQuestions(text) {
     const match = trimmed.match(/^(?:[_\s]*)(?:Q(?:uestion)?\s*)?(\d{1,3})\s*[.)\-:]\s*(.+)$/i);
     if (!match || Number(match[1]) !== expectedNumber) continue;
     const currentSection = sectionForLine.get(i) || "";
-    if (currentSection === "" && starts.length) continue;
     starts.push({ index: i, number: expectedNumber, first: match[2].trim(), section: currentSection });
     expectedNumber++;
   }
