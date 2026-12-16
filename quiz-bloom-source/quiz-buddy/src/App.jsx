@@ -693,7 +693,7 @@ function parseImportedPdfQuestions(text) {
       }
 
       // Choices may be "a. ... b. ..." on one line or separate lines.
-      const choiceMarkers = [...line.matchAll(/(?:^|\s)([A-Da-d])\s*[).:]\s*/g)];
+      const choiceMarkers = [...line.matchAll(/(?:^|\s|\()([A-Da-d])\s*[).:：-]\s*/g)];
       if (choiceMarkers.length >= 2 || (choiceMarkers.length === 1 && choiceMarkers[0].index === 0)) {
         for (let k = 0; k < choiceMarkers.length; k++) {
           const marker = choiceMarkers[k];
