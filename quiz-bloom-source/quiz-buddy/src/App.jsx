@@ -613,7 +613,32 @@ export default function App() {
 
 function parseImportedPdfQuestions(text) {
   const rawLines = String(text || "").replace(/\u00a0/g, " ").split(/\r?\n/);
-  const lines = rawLines.map(line => line.replace(/[ \t]+$/g, ""));
+  // Some PDFs yield several numbered questions on one extracted text line.
+  // Split sequential question markers before building each question block.
+  const lines = [];
+  let expectedInlineNumber = 1;
+  for (const rawLine of rawLines) {
+    const line = rawLine.replace(/[ \t]+$/g, "");
+    const marker = /(?:^|\\s)(?:_{1,}\\s*)?(\\d{1,3})\\s*[.)\\-:]\\s+(?=\\S)/g;
+    const matches = [];
+    let found;
+    while ((found = marker.exec(line)) !== null) {
+      if (Number(found[1]) === expectedInlineNumber) {
+        matches.push({ index: found.index + found[0].search(/(?:_{1,}\\s*)?\\d/), number: expectedInlineNumber });
+        expectedInlineNumber++;
+      }
+    }
+    if (!matches.length) { lines.push(line); continue; }
+    let cursor = 0;
+    for (let i = 0; i < matches.length; i++) {
+      const begin = matches[i].index;
+      const finish = matches[i + 1]?.index ?? line.length;
+      const prefix = line.slice(cursor, begin).trim();
+      if (prefix) lines.push(prefix);
+      lines.push(line.slice(begin, finish).trim());
+      cursor = finish;
+    }
+  }
   const sectionForLine = new Map();
   let section = "";
   for (let i = 0; i < lines.length; i++) {
